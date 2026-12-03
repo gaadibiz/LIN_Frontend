@@ -75,13 +75,20 @@ export const dynamic = "force-dynamic";
 // Collection account customers repay into, shown on the Repay loan tab.
 const REPAYMENT_DETAILS = [
   { label: "Account holder", value: "NAVEEN FINANCE PVT LTD", copyable: false },
-  { label: "Bank and branch", value: "IDFC BANK, Dunlop, Kolkata", copyable: false },
+  {
+    label: "Bank and branch",
+    value: "IDFC BANK, Dunlop, Kolkata",
+    copyable: false,
+  },
   { label: "Current account no.", value: "10292458665", copyable: true },
   { label: "IFSC code", value: "IDFB0060145", copyable: true },
   { label: "UPI ID", value: "naveen8665@idfcbank", copyable: true },
 ];
 
-const copyRepaymentDetail = async (detail: { label: string; value: string }) => {
+const copyRepaymentDetail = async (detail: {
+  label: string;
+  value: string;
+}) => {
   try {
     await navigator.clipboard.writeText(detail.value);
     toast.success(`${detail.label} copied`);
@@ -159,7 +166,9 @@ function ReloanFlow() {
             p.digilockerStatus === "CONSENT_COMPLETED" ||
             p.aadhaarVerification?.digilockerStatus === "CONSENT_COMPLETED"
               ? "CONSENT_COMPLETED"
-              : p.digilockerStatus || p.aadhaarVerification?.digilockerStatus || "unverified";
+              : p.digilockerStatus ||
+                p.aadhaarVerification?.digilockerStatus ||
+                "unverified";
           setDigilockerStatus(statusFromProfile);
 
           const aadhaarNum =
@@ -651,7 +660,7 @@ function DashboardContent() {
     { id: "Dashboard", name: "Dashboard", icon: <LayoutDashboard size={20} /> },
     { id: "Track loan", name: "Track loan", icon: <Search size={20} /> },
     { id: REAPPLY_TAB, name: "Reapply", icon: <RefreshCw size={20} /> },
-    { id: RELOAN_TAB, name: "Reloan", icon: <PlusCircle size={20} /> },
+    // { id: RELOAN_TAB, name: "Reloan", icon: <PlusCircle size={20} /> },
     { id: "Repay loan", name: "Repay loan", icon: <Wallet size={20} /> },
     { id: "Loan history", name: "Loan history", icon: <History size={20} /> },
     { id: "Support", name: "Support", icon: <Headphones size={20} /> },
@@ -1896,8 +1905,11 @@ function DashboardContent() {
                 <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
                   Loan Reference
                 </th>
-                <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                {/* <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
                   Amount
+                </th> */}
+                <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Loan Type
                 </th>
                 <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
                   Disbursement Date
@@ -1912,8 +1924,12 @@ function DashboardContent() {
                     key={loan.id}
                     className="group hover:bg-red-50/20 transition-all"
                   >
-                    <td className="px-8 py-6 text-[15px] font-bold text-gray-900 flex flex-col items-start gap-1">
-                      <span>{loan.number}</span>
+                    <td className="px-8 py-6">
+                      <div className="flex items-center gap-2">
+                        <p className="text-[15px] font-extrabold text-[#111827]">
+                          {loan.number}
+                        </p>
+                      </div>
                       {/* Status badge hidden from Loan History.
                       <span
                         className={`text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider
@@ -1934,11 +1950,11 @@ function DashboardContent() {
                       </span> */}
                     </td>
                     <td className="px-8 py-6">
-                      <div className="flex flex-col">
-                        <p className="text-[17px] font-extrabold text-[#111827]">
-                          {loan.amount}
+                      <div className="flex items-center gap-2">
+                        <p className="text-[15px]  text-gray-600">
+                          {loan.type}
                         </p>
-                        <p className="text-[12px] text-gray-500">{loan.type}</p>
+                        <p className="text-[12px] text-gray-500"></p>
                       </div>
                     </td>
                     <td className="px-8 py-6 text-gray-600 font-medium">

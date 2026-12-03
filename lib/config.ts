@@ -3,10 +3,10 @@ export const config = {
   // Backend API Configuration
   apiUrl:
     process.env.NEXT_PUBLIC_BACKEND_URL ||
-    "https://be-prod.bumchumfinserve.com",
+    "https://glad-ranger-tin-zshops.trycloudflare.com",
   backendUrl:
     process.env.NEXT_PUBLIC_BACKEND_URL ||
-    "https://be-prod.bumchumfinserve.com",
+    "https://glad-ranger-tin-zshops.trycloudflare.com",
 
   // Supabase Configuration (if needed for file uploads)
   supabase: {
