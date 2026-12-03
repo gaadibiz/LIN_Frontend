@@ -1960,7 +1960,7 @@ function DashboardContent() {
                     <td className="px-8 py-6 text-gray-600 font-medium">
                       <div className="flex items-center gap-2">
                         <Calendar size={14} className="text-gray-300" />
-                        <span className="text-[14px]">{loan.date}</span>
+                        <span className="text-[14px]">{"-"}</span>
                       </div>
                     </td>
                     <td className="px-8 py-6 text-right">
