@@ -43,6 +43,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Copy,
+  Download,
 } from "lucide-react";
 import {
   InputOTP,
@@ -84,6 +85,11 @@ const REPAYMENT_DETAILS = [
   { label: "IFSC code", value: "IDFB0060145", copyable: true },
   { label: "UPI ID", value: "naveen8665@idfcbank", copyable: true },
 ];
+
+// Static IDFC FIRST merchant QR for the same account (decodes to
+// upi://pay?pa=naveen8665@idfcbank ... mid=MID10292458665). Rendered from
+// public/qr/MerchantQRCode_Naveen8665@idfcbank_1st Acconut_17.08.26.pdf.
+const REPAYMENT_QR_SRC = "/qr/naveen-finance-upi-qr.png";
 
 const copyRepaymentDetail = async (detail: {
   label: string;
@@ -1834,39 +1840,66 @@ function DashboardContent() {
                   {formatApplicationStatus(loan.status)}
                 </span>
               </div> */}
-              {/* Repayment collection account. Text only: there is no QR until
-                  a verified QR for this account is supplied. */}
+              {/* Repayment collection account: static UPI QR plus bank details. */}
               <div className="md:col-span-3 rounded-2xl border border-gray-100 bg-gray-50 p-5 space-y-3">
                 <p className="text-sm font-extrabold text-gray-900">
                   Payment details
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-                  {REPAYMENT_DETAILS.map((detail) => (
-                    <div key={detail.label}>
-                      <p className="text-xs font-bold uppercase tracking-wider text-gray-400">
-                        {detail.label}
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <p className="font-bold text-gray-900 break-all">
-                          {detail.value}
+                <div className="flex flex-col sm:flex-row gap-6">
+                  <div className="flex flex-col items-center gap-2 shrink-0">
+                    <a
+                      href={REPAYMENT_QR_SRC}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Open the UPI QR code in full size"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={REPAYMENT_QR_SRC}
+                        alt="Scan and pay with any UPI app: naveen8665@idfcbank"
+                        width={900}
+                        height={1390}
+                        className="w-48 h-auto rounded-lg bg-white"
+                      />
+                    </a>
+                    <a
+                      href={REPAYMENT_QR_SRC}
+                      download="NaveenFinance-UPI-QR.png"
+                      className="inline-flex items-center gap-1 text-xs font-bold text-gray-600 hover:text-gray-900 underline"
+                    >
+                      <Download size={12} />
+                      Download QR
+                    </a>
+                  </div>
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm content-start">
+                    {REPAYMENT_DETAILS.map((detail) => (
+                      <div key={detail.label}>
+                        <p className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                          {detail.label}
                         </p>
-                        {detail.copyable && (
-                          <button
-                            type="button"
-                            aria-label={`Copy ${detail.label}`}
-                            onClick={() => copyRepaymentDetail(detail)}
-                            className="text-gray-400 hover:text-gray-900 transition-colors"
-                          >
-                            <Copy size={14} />
-                          </button>
-                        )}
+                        <div className="flex items-center gap-2">
+                          <p className="font-bold text-gray-900 break-all">
+                            {detail.value}
+                          </p>
+                          {detail.copyable && (
+                            <button
+                              type="button"
+                              aria-label={`Copy ${detail.label}`}
+                              onClick={() => copyRepaymentDetail(detail)}
+                              className="text-gray-400 hover:text-gray-900 transition-colors"
+                            >
+                              <Copy size={14} />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
                 <p className="text-xs font-medium text-gray-500">
-                  Mention your loan reference {loan.number} in the payment
-                  remarks. For help, call{" "}
+                  Scan the QR with any UPI app, or transfer to the account
+                  above. Mention your loan reference {loan.number} in the
+                  payment remarks. For help, call{" "}
                   <a href="tel:+919266328731" className="underline font-bold">
                     +91 92663 28731
                   </a>
