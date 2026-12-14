@@ -322,29 +322,25 @@ export function useSignup(): UseSignupReturn {
           }
 
           // === STAGE 4: Submit Documents (For 3-Step Flow) ===
-          try {
-            // Upload PAN separately
-            if (data.panImage && data.panImage instanceof File && data.panImage.size > 0) {
-              await apiClient.uploadDocument('PAN', data.panImage);
-            }
+          // Upload PAN separately
+          if (data.panImage && data.panImage instanceof File && data.panImage.size > 0) {
+            await apiClient.uploadDocument('PAN', data.panImage);
+          }
 
-            // Upload Aadhaar separately  
-            if (data.aadhaarImage && data.aadhaarImage instanceof File && data.aadhaarImage.size > 0) {
-              await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
-            }
+          // Upload Aadhaar separately  
+          if (data.aadhaarImage && data.aadhaarImage instanceof File && data.aadhaarImage.size > 0) {
+            await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
+          }
 
-            // Upload Salary & Bank Statement via bulk endpoint
-            const documentFormData = new FormData();
-            let hasBulkDocs = false;
+          // Upload Salary & Bank Statement via bulk endpoint
+          const documentFormData = new FormData();
+          let hasBulkDocs = false;
 
-            if (data.salarySlipImage && data.salarySlipImage instanceof File && data.salarySlipImage.size > 0) { documentFormData.append('salarySlips', data.salarySlipImage); hasBulkDocs = true; }
-            if (data.bankStatementImage && data.bankStatementImage instanceof File && data.bankStatementImage.size > 0) { documentFormData.append('bankStatements', data.bankStatementImage); hasBulkDocs = true; }
+          if (data.salarySlipImage && data.salarySlipImage instanceof File && data.salarySlipImage.size > 0) { documentFormData.append('salarySlips', data.salarySlipImage); hasBulkDocs = true; }
+          if (data.bankStatementImage && data.bankStatementImage instanceof File && data.bankStatementImage.size > 0) { documentFormData.append('bankStatements', data.bankStatementImage); hasBulkDocs = true; }
 
-            if (hasBulkDocs) {
-              await apiClient.submitDocuments(documentFormData);
-            }
-          } catch (docErr) {
-            console.error("Document Upload Error: ", docErr);
+          if (hasBulkDocs) {
+            await apiClient.submitDocuments(documentFormData);
           }
 
           return true;
@@ -471,16 +467,14 @@ export function useSignup(): UseSignupReturn {
           );
 
           // Upload Documents
-          try {
-            if (data.panImage && data.panImage instanceof File) await apiClient.uploadDocument('PAN', data.panImage);
-            if (data.aadhaarImage && data.aadhaarImage instanceof File) await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
+          if (data.panImage && data.panImage instanceof File) await apiClient.uploadDocument('PAN', data.panImage);
+          if (data.aadhaarImage && data.aadhaarImage instanceof File) await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
 
-            const documentFormData7 = new FormData();
-            let hasBulkDocs7 = false;
-            if (data.salarySlipImage && data.salarySlipImage instanceof File) { documentFormData7.append('salarySlips', data.salarySlipImage); hasBulkDocs7 = true; }
-            if (data.bankStatementImage && data.bankStatementImage instanceof File) { documentFormData7.append('bankStatements', data.bankStatementImage); hasBulkDocs7 = true; }
-            if (hasBulkDocs7) await apiClient.submitDocuments(documentFormData7);
-          } catch (e) { console.error(e) }
+          const documentFormData7 = new FormData();
+          let hasBulkDocs7 = false;
+          if (data.salarySlipImage && data.salarySlipImage instanceof File) { documentFormData7.append('salarySlips', data.salarySlipImage); hasBulkDocs7 = true; }
+          if (data.bankStatementImage && data.bankStatementImage instanceof File) { documentFormData7.append('bankStatements', data.bankStatementImage); hasBulkDocs7 = true; }
+          if (hasBulkDocs7) await apiClient.submitDocuments(documentFormData7);
 
           return true;
 

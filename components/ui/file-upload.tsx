@@ -25,6 +25,7 @@ const FileUpload = React.forwardRef<HTMLInputElement, FileUploadProps>(
 
     const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFile = event.target.files?.[0] || null
+      event.target.value = ""
       setFileName(selectedFile && selectedFile.size > 0 ? selectedFile.name : "")
       onFileChange?.(selectedFile)
     }

@@ -307,6 +307,9 @@ export interface AadhaarProfile {
   name?: string;
   dob?: string;
   gender?: string;
+  // DigiLocker may also verify PAN from the same consent flow.
+  panNumber?: string;
+  panVerified?: boolean;
 }
 
 /**
@@ -474,11 +477,24 @@ export const readAadhaarProfile = (
     asNonEmptyString(profile.name) ||
     undefined;
 
+  const panVerification = asRecord(profile.panVerification);
+  const panNumber =
+    asNonEmptyString(panVerification.panNumber) ||
+    asNonEmptyString(verification.panNumber) ||
+    undefined;
+  const panVerified =
+    panVerification.verified === true ||
+    String(panVerification.verified).toLowerCase() === 'true' ||
+    verification.panVerified === true ||
+    String(verification.panVerified).toLowerCase() === 'true';
+
   return {
     aadhaarNumber,
     name,
     dob: asNonEmptyString(verification.dob) || asNonEmptyString(profile.dob) || undefined,
     gender: asNonEmptyString(verification.gender) || asNonEmptyString(profile.gender) || undefined,
+    ...(panNumber ? { panNumber } : {}),
+    ...(panVerified ? { panVerified: true } : {}),
   };
 };
 

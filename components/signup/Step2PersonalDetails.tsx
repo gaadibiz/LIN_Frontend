@@ -9,6 +9,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  MAX_DOCUMENT_SIZE_BYTES,
   personalDetailsSchema,
   type PersonalDetailsForm,
 } from "@/lib/signup-schemas";
@@ -79,6 +80,7 @@ export function Step2PersonalDetails({
 }: Step2Props) {
   const [isLoading, setIsLoading] = useState(false);
   const [isVerifyingPan, setIsVerifyingPan] = useState(false);
+  const [panStatus, setPanStatus] = useState<"idle" | "verified">("idle");
   const [aadhaarStatus, setAadhaarStatus] = useState<
     "idle" | "checking" | "valid" | "invalid"
   >("idle");
@@ -138,11 +140,13 @@ export function Step2PersonalDetails({
     if (isAgeBlocked) setShowAgeAlert(true);
   }, [isAgeBlocked, dateOfBirth]);
 
-  // Track all emails verified by OTP or backend profile in this component's lifecycle
+  // Track all emails and PANs verified in this component's lifecycle
   const verifiedEmailsRef = React.useRef<Set<string>>(new Set());
+  const verifiedPansRef = React.useRef<Set<string>>(new Set());
   const professionalEmail = watch("professionalEmail");
+  const panNumber = watch("panNumber");
 
-  // Fetch backend profile on mount to restore email verified status after page refresh
+  // Fetch backend profile on mount to restore email and PAN verified status after page refresh
   React.useEffect(() => {
     let isMounted = true;
     (async () => {
@@ -168,6 +172,63 @@ export function Step2PersonalDetails({
             }
           }
         }
+
+        const targetPan = profile?.panVerification?.panNumber
+          ? String(profile.panVerification.panNumber).trim().toUpperCase()
+          : "";
+        const isPanVerifiedOnProfile =
+          profile?.panVerification?.verified === true ||
+          String(profile?.panVerification?.verified).toLowerCase() === "true";
+        if (isPanVerifiedOnProfile) {
+          if (targetPan) {
+            verifiedPansRef.current.add(targetPan);
+          }
+          if (isMounted) {
+            const currentPan = String(watch("panNumber") || "")
+              .trim()
+              .toUpperCase();
+            if (!currentPan && targetPan) {
+              setValue("panNumber", targetPan, { shouldValidate: true });
+              setPanStatus("verified");
+            } else if (targetPan && currentPan === targetPan) {
+              setPanStatus("verified");
+            } else if (!targetPan && currentPan) {
+              verifiedPansRef.current.add(currentPan);
+              setPanStatus("verified");
+            }
+          }
+        }
+
+        const isDigilockerCompleted =
+          String(profile?.digilockerStatus || "").toUpperCase() ===
+            "CONSENT_COMPLETED" ||
+          profile?.aadhaarVerification?.verified === true ||
+          String(profile?.aadhaarVerification?.verified).toLowerCase() ===
+            "true";
+        const targetAadhaar = String(
+          profile?.aadhaarVerification?.aadhaarNumber || "",
+        ).replace(/\D/g, "");
+        if (isDigilockerCompleted && isMounted) {
+          const currentAadhaar = String(watch("aadhaarNumber") || "").replace(
+            /\D/g,
+            "",
+          );
+          const resolvedAadhaar = targetAadhaar || currentAadhaar;
+          if (!currentAadhaar && targetAadhaar) {
+            setValue("aadhaarNumber", targetAadhaar, { shouldValidate: true });
+          }
+          if (
+            resolvedAadhaar.length === 12 &&
+            (!currentAadhaar ||
+              !targetAadhaar ||
+              currentAadhaar === targetAadhaar)
+          ) {
+            verifiedAadhaarRef.current = resolvedAadhaar;
+            setAadhaarStatus("valid");
+            setAadhaarError(null);
+            setDigilockerStatus("verified");
+          }
+        }
       } catch (err) {
         // Silent catch if user profile isn't available yet
       }
@@ -176,6 +237,17 @@ export function Step2PersonalDetails({
       isMounted = false;
     };
   }, []);
+
+  React.useEffect(() => {
+    const normalized = String(panNumber || "")
+      .trim()
+      .toUpperCase();
+    if (normalized && verifiedPansRef.current.has(normalized)) {
+      setPanStatus("verified");
+      return;
+    }
+    setPanStatus("idle");
+  }, [panNumber]);
 
   React.useEffect(() => {
     const normalized = String(professionalEmail || "")
@@ -260,7 +332,12 @@ export function Step2PersonalDetails({
 
   const handleFileChange =
     (field: keyof PersonalDetailsForm) => (file: File | null) => {
-      if (file) setValue(field, file as any, { shouldValidate: true });
+      if (file && file.size > MAX_DOCUMENT_SIZE_BYTES) {
+        toast.error("File size must be 10MB or less.");
+        setValue(field, undefined as any, { shouldValidate: true });
+        return;
+      }
+      setValue(field, (file ?? undefined) as any, { shouldValidate: true });
     };
 
   const onValidSubmit = async (data: PersonalDetailsForm) => {
@@ -352,6 +429,9 @@ export function Step2PersonalDetails({
       const response = await apiClient.verifyPan(pan);
 
       if (response && response.data) {
+        const normalizedPan = pan.trim().toUpperCase();
+        verifiedPansRef.current.add(normalizedPan);
+        setPanStatus("verified");
         // Surepass returns properties in snake_case like full_name, first_name, dob
         const p = response.data;
 
@@ -676,6 +756,31 @@ export function Step2PersonalDetails({
           shouldValidate: true,
         });
       }
+
+      // DigiLocker can verify PAN from the same consent source; populate and mark
+      // PAN as verified when the backend returns it as verified along with Aadhaar.
+      const normalizedProfilePan = (profile.panNumber || "")
+        .trim()
+        .toUpperCase();
+      const currentPan = String(watch("panNumber") || "")
+        .trim()
+        .toUpperCase();
+      if (normalizedProfilePan && !currentPan) {
+        setValue("panNumber", normalizedProfilePan, { shouldValidate: true });
+      }
+      if (profile.panVerified) {
+        const verifiedPan = normalizedProfilePan || currentPan;
+        if (verifiedPan) {
+          verifiedPansRef.current.add(verifiedPan);
+          if (
+            !currentPan ||
+            !normalizedProfilePan ||
+            currentPan === normalizedProfilePan
+          ) {
+            setPanStatus("verified");
+          }
+        }
+      }
     }
 
     // The profile's own number wins — it is what DigiLocker actually consented to.
@@ -771,6 +876,236 @@ export function Step2PersonalDetails({
         </h2>
       </div>
 
+      {/* Aadhaar row */}
+      <div className={cn("w-full", "mb-6")}>
+        <label
+          className={cn(
+            "block",
+            "text-sm",
+            "font-bold",
+            "text-[#1c2b4f]",
+            "mb-2",
+          )}
+        >
+          Aadhaar Card Number <span className="text-red-500">*</span>
+        </label>
+        <Controller
+          control={control}
+          name="aadhaarNumber"
+          render={({ field }) => {
+            const slotBase =
+              "w-full h-10 sm:h-12 lg:h-14 text-sm sm:text-base lg:text-lg transition-colors duration-200";
+            const slotClass =
+              aadhaarStatus === "valid"
+                ? `${slotBase} border-green-500 bg-green-50 text-green-700 ring-green-400`
+                : aadhaarStatus === "invalid"
+                  ? `${slotBase} border-red-500 bg-red-50 text-red-700 ring-red-400`
+                  : slotBase;
+            return (
+              <div className="relative">
+                <InputOTP
+                  maxLength={12}
+                  value={field.value}
+                  inputMode="numeric"
+                  pattern="^[0-9]*$"
+                  onChange={(val) => handleAadhaarChange(val, field.onChange)}
+                  containerClassName="justify-between w-full gap-2 md:gap-4"
+                >
+                  <InputOTPGroup className="flex-1">
+                    <InputOTPSlot index={0} className={slotClass} />
+                    <InputOTPSlot index={1} className={slotClass} />
+                    <InputOTPSlot index={2} className={slotClass} />
+                    <InputOTPSlot index={3} className={slotClass} />
+                  </InputOTPGroup>
+                  <InputOTPSeparator
+                    className={cn("scale-[0.8]", "mx-0", "px-0")}
+                  />
+                  <InputOTPGroup className="flex-1">
+                    <InputOTPSlot index={4} className={slotClass} />
+                    <InputOTPSlot index={5} className={slotClass} />
+                    <InputOTPSlot index={6} className={slotClass} />
+                    <InputOTPSlot index={7} className={slotClass} />
+                  </InputOTPGroup>
+                  <InputOTPSeparator
+                    className={cn("scale-[0.8]", "mx-0", "px-0")}
+                  />
+                  <InputOTPGroup className="flex-1">
+                    <InputOTPSlot index={8} className={slotClass} />
+                    <InputOTPSlot index={9} className={slotClass} />
+                    <InputOTPSlot index={10} className={slotClass} />
+                    <InputOTPSlot index={11} className={slotClass} />
+                  </InputOTPGroup>
+                </InputOTP>
+                {/* Inline status indicator */}
+                {aadhaarStatus === "checking" && (
+                  <div
+                    className={cn(
+                      "flex",
+                      "items-center",
+                      "gap-2",
+                      "mt-2",
+                      "text-sm",
+                      "text-gray-500",
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        "w-4",
+                        "h-4",
+                        "border-2",
+                        "border-gray-400",
+                        "border-t-transparent",
+                        "rounded-full",
+                        "animate-spin",
+                      )}
+                    />
+                    Verifying Aadhaar...
+                  </div>
+                )}
+                {aadhaarStatus === "valid" && (
+                  <div
+                    className={cn(
+                      "flex",
+                      "items-center",
+                      "gap-2",
+                      "mt-2",
+                      "text-sm",
+                      "text-green-600",
+                      "font-medium",
+                    )}
+                  >
+                    <svg
+                      className={cn("w-4", "h-4")}
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2.5}
+                        d="M5 13l4 4L19 7"
+                      />
+                    </svg>
+                    Aadhaar verified successfully!
+                  </div>
+                )}
+              </div>
+            );
+          }}
+        />
+        {/* Show Aadhaar API error OR zod format error */}
+        {aadhaarError ? (
+          <p className={cn("text-red-500", "text-sm", "mt-1")}>
+            {aadhaarError}
+          </p>
+        ) : (
+          errors.aadhaarNumber && (
+            <p className={cn("text-red-500", "text-sm", "mt-1")}>
+              {errors.aadhaarNumber.message}
+            </p>
+          )
+        )}
+
+        {/* Aadhaar verification through DigiLocker. type="button" is load-bearing: this
+            sits inside the application form, and a bare <button> would submit it. */}
+        <div className="mt-3">
+          {digilockerStatus === "verified" ? (
+            <div
+              className={cn(
+                "flex",
+                "items-center",
+                "gap-2",
+                "rounded-xl",
+                "border",
+                "border-green-200",
+                "bg-green-50",
+                "px-4",
+                "py-3",
+              )}
+            >
+              <ShieldCheck
+                className={cn("w-5", "h-5", "text-green-600", "shrink-0")}
+              />
+              <p className={cn("text-sm", "font-medium", "text-green-700")}>
+                Aadhaar verified through DigiLocker
+              </p>
+            </div>
+          ) : (
+            <>
+              <Button
+                type="button"
+                onClick={handleDigilockerSubmit}
+                disabled={!hasTwelveAadhaarDigits || isRequestingDigilocker}
+                className={cn(
+                  "w-full",
+                  "h-12",
+                  "rounded-xl",
+                  "bg-[#1c2b4f]",
+                  "hover:bg-[#16223f]",
+                  "text-white",
+                  "text-base",
+                  "font-bold",
+                  "shadow-sm",
+                  "transition-all",
+                  "disabled:opacity-50",
+                )}
+              >
+                {isRequestingDigilocker ? (
+                  <span
+                    className={cn(
+                      "flex",
+                      "items-center",
+                      "justify-center",
+                      "gap-2",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "w-4",
+                        "h-4",
+                        "border-2",
+                        "border-white/70",
+                        "border-t-transparent",
+                        "rounded-full",
+                        "animate-spin",
+                      )}
+                    />
+                    Opening DigiLocker...
+                  </span>
+                ) : (
+                  <span
+                    className={cn(
+                      "flex",
+                      "items-center",
+                      "justify-center",
+                      "gap-2",
+                    )}
+                  >
+                    <ShieldCheck className={cn("w-4", "h-4")} />
+                    {digilockerStatus === "failed"
+                      ? "Retry DigiLocker verification"
+                      : "Verify Aadhaar with DigiLocker"}
+                  </span>
+                )}
+              </Button>
+              <p
+                className={cn(
+                  "text-[11px]",
+                  "text-gray-500",
+                  "mt-2",
+                  "text-center",
+                )}
+              >
+                {hasTwelveAadhaarDigits
+                  ? "Submit to open DigiLocker and give consent for your Aadhaar."
+                  : "Enter all 12 digits of your Aadhaar to continue."}
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+
       {/* PAN row */}
       <div className={cn("w-full", "mb-6")}>
         <div className={cn("flex", "justify-between", "items-end", "mb-2")}>
@@ -794,6 +1129,12 @@ export function Step2PersonalDetails({
               control={control}
               name="panNumber"
               render={({ field }) => {
+                const panSlotBase =
+                  "w-full h-10 sm:h-12 lg:h-14 text-sm sm:text-base lg:text-lg uppercase transition-colors duration-200";
+                const panSlotClass =
+                  panStatus === "verified"
+                    ? `${panSlotBase} border-green-500 bg-green-50 text-green-700 ring-green-400`
+                    : panSlotBase;
                 return (
                   <InputOTP
                     maxLength={10}
@@ -806,198 +1147,123 @@ export function Step2PersonalDetails({
                     containerClassName="justify-between w-full gap-2 md:gap-4"
                   >
                     <InputOTPGroup className="flex-1">
-                      <InputOTPSlot
-                        index={0}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={1}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={2}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={3}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={4}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
+                      <InputOTPSlot index={0} className={panSlotClass} />
+                      <InputOTPSlot index={1} className={panSlotClass} />
+                      <InputOTPSlot index={2} className={panSlotClass} />
+                      <InputOTPSlot index={3} className={panSlotClass} />
+                      <InputOTPSlot index={4} className={panSlotClass} />
                     </InputOTPGroup>
                     <InputOTPSeparator
                       className={cn("scale-[0.8]", "mx-0", "px-0")}
                     />
                     <InputOTPGroup className="flex-1">
-                      <InputOTPSlot
-                        index={5}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={6}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={7}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
-                      <InputOTPSlot
-                        index={8}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
+                      <InputOTPSlot index={5} className={panSlotClass} />
+                      <InputOTPSlot index={6} className={panSlotClass} />
+                      <InputOTPSlot index={7} className={panSlotClass} />
+                      <InputOTPSlot index={8} className={panSlotClass} />
                     </InputOTPGroup>
                     <InputOTPSeparator
                       className={cn("scale-[0.8]", "mx-0", "px-0")}
                     />
                     <InputOTPGroup className="flex-[0.25]">
-                      <InputOTPSlot
-                        index={9}
-                        className={cn(
-                          "w-full",
-                          "h-10",
-                          "sm:h-12",
-                          "lg:h-14",
-                          "text-sm",
-                          "sm:text-base",
-                          "lg:text-lg",
-                          "uppercase",
-                        )}
-                      />
+                      <InputOTPSlot index={9} className={panSlotClass} />
                     </InputOTPGroup>
                   </InputOTP>
                 );
               }}
             />
+            {panStatus === "verified" && (
+              <div
+                className={cn(
+                  "flex",
+                  "items-center",
+                  "gap-2",
+                  "mt-2",
+                  "text-sm",
+                  "text-green-600",
+                  "font-medium",
+                )}
+              >
+                <ShieldCheck className={cn("w-4", "h-4", "shrink-0")} />
+                PAN verified successfully!
+              </div>
+            )}
             {errors.panNumber && (
               <p className={cn("text-red-500", "text-sm", "mt-1")}>
                 {errors.panNumber.message}
               </p>
             )}
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            className={cn(
-              "h-10",
-              "sm:h-11",
-              "border-green-600",
-              "text-green-700",
-              "hover:bg-green-50",
-              "font-bold",
-              "px-4",
-              "sm:px-6",
-              "shadow-sm",
-              "whitespace-nowrap",
-              "min-w-[100px]",
-              "w-full",
-              "sm:w-auto",
-            )}
-            onClick={handleVerifyPan}
-            disabled={isVerifyingPan}
-          >
-            {isVerifyingPan ? (
-              <div className={cn("flex", "items-center")}>
-                <div
-                  className={cn(
-                    "w-4",
-                    "h-4",
-                    "border-2",
-                    "border-green-700",
-                    "border-t-transparent",
-                    "rounded-full",
-                    "animate-spin",
-                    "mr-2",
-                  )}
-                ></div>
-                ...
-              </div>
-            ) : (
-              "Verify"
-            )}
-          </Button>
+          {panStatus === "verified" ? (
+            <div
+              className={cn(
+                "flex",
+                "items-center",
+                "justify-center",
+                "gap-1.5",
+                "h-10",
+                "sm:h-11",
+                "rounded-md",
+                "border",
+                "border-green-200",
+                "bg-green-50",
+                "text-green-700",
+                "font-bold",
+                "text-sm",
+                "px-4",
+                "sm:px-6",
+                "whitespace-nowrap",
+                "min-w-[100px]",
+                "w-full",
+                "sm:w-auto",
+              )}
+            >
+              <ShieldCheck className={cn("w-4", "h-4", "text-green-600")} />
+              Verified
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              className={cn(
+                "h-10",
+                "sm:h-11",
+                "border-green-600",
+                "text-green-700",
+                "hover:bg-green-50",
+                "font-bold",
+                "px-4",
+                "sm:px-6",
+                "shadow-sm",
+                "whitespace-nowrap",
+                "min-w-[100px]",
+                "w-full",
+                "sm:w-auto",
+              )}
+              onClick={handleVerifyPan}
+              disabled={isVerifyingPan}
+            >
+              {isVerifyingPan ? (
+                <div className={cn("flex", "items-center")}>
+                  <div
+                    className={cn(
+                      "w-4",
+                      "h-4",
+                      "border-2",
+                      "border-green-700",
+                      "border-t-transparent",
+                      "rounded-full",
+                      "animate-spin",
+                      "mr-2",
+                    )}
+                  ></div>
+                  ...
+                </div>
+              ) : (
+                "Verify"
+              )}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1405,236 +1671,6 @@ export function Step2PersonalDetails({
         </div>
       </div>
 
-      {/* Aadhaar row */}
-      <div className={cn("w-full", "mt-4")}>
-        <label
-          className={cn(
-            "block",
-            "text-sm",
-            "font-bold",
-            "text-[#1c2b4f]",
-            "mb-2",
-          )}
-        >
-          Aadhaar Card Number <span className="text-red-500">*</span>
-        </label>
-        <Controller
-          control={control}
-          name="aadhaarNumber"
-          render={({ field }) => {
-            const slotBase =
-              "w-full h-10 sm:h-12 lg:h-14 text-sm sm:text-base lg:text-lg transition-colors duration-200";
-            const slotClass =
-              aadhaarStatus === "valid"
-                ? `${slotBase} border-green-500 bg-green-50 text-green-700 ring-green-400`
-                : aadhaarStatus === "invalid"
-                  ? `${slotBase} border-red-500 bg-red-50 text-red-700 ring-red-400`
-                  : slotBase;
-            return (
-              <div className="relative">
-                <InputOTP
-                  maxLength={12}
-                  value={field.value}
-                  inputMode="numeric"
-                  pattern="^[0-9]*$"
-                  onChange={(val) => handleAadhaarChange(val, field.onChange)}
-                  containerClassName="justify-between w-full gap-2 md:gap-4"
-                >
-                  <InputOTPGroup className="flex-1">
-                    <InputOTPSlot index={0} className={slotClass} />
-                    <InputOTPSlot index={1} className={slotClass} />
-                    <InputOTPSlot index={2} className={slotClass} />
-                    <InputOTPSlot index={3} className={slotClass} />
-                  </InputOTPGroup>
-                  <InputOTPSeparator
-                    className={cn("scale-[0.8]", "mx-0", "px-0")}
-                  />
-                  <InputOTPGroup className="flex-1">
-                    <InputOTPSlot index={4} className={slotClass} />
-                    <InputOTPSlot index={5} className={slotClass} />
-                    <InputOTPSlot index={6} className={slotClass} />
-                    <InputOTPSlot index={7} className={slotClass} />
-                  </InputOTPGroup>
-                  <InputOTPSeparator
-                    className={cn("scale-[0.8]", "mx-0", "px-0")}
-                  />
-                  <InputOTPGroup className="flex-1">
-                    <InputOTPSlot index={8} className={slotClass} />
-                    <InputOTPSlot index={9} className={slotClass} />
-                    <InputOTPSlot index={10} className={slotClass} />
-                    <InputOTPSlot index={11} className={slotClass} />
-                  </InputOTPGroup>
-                </InputOTP>
-                {/* Inline status indicator */}
-                {aadhaarStatus === "checking" && (
-                  <div
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "gap-2",
-                      "mt-2",
-                      "text-sm",
-                      "text-gray-500",
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "w-4",
-                        "h-4",
-                        "border-2",
-                        "border-gray-400",
-                        "border-t-transparent",
-                        "rounded-full",
-                        "animate-spin",
-                      )}
-                    />
-                    Verifying Aadhaar...
-                  </div>
-                )}
-                {aadhaarStatus === "valid" && (
-                  <div
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "gap-2",
-                      "mt-2",
-                      "text-sm",
-                      "text-green-600",
-                      "font-medium",
-                    )}
-                  >
-                    <svg
-                      className={cn("w-4", "h-4")}
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2.5}
-                        d="M5 13l4 4L19 7"
-                      />
-                    </svg>
-                    Aadhaar verified successfully!
-                  </div>
-                )}
-              </div>
-            );
-          }}
-        />
-        {/* Show Aadhaar API error OR zod format error */}
-        {aadhaarError ? (
-          <p className={cn("text-red-500", "text-sm", "mt-1")}>
-            {aadhaarError}
-          </p>
-        ) : (
-          errors.aadhaarNumber && (
-            <p className={cn("text-red-500", "text-sm", "mt-1")}>
-              {errors.aadhaarNumber.message}
-            </p>
-          )
-        )}
-
-        {/* Aadhaar verification through DigiLocker. type="button" is load-bearing: this
-            sits inside the application form, and a bare <button> would submit it. */}
-        <div className="mt-3">
-          {digilockerStatus === "verified" ? (
-            <div
-              className={cn(
-                "flex",
-                "items-center",
-                "gap-2",
-                "rounded-xl",
-                "border",
-                "border-green-200",
-                "bg-green-50",
-                "px-4",
-                "py-3",
-              )}
-            >
-              <ShieldCheck
-                className={cn("w-5", "h-5", "text-green-600", "shrink-0")}
-              />
-              <p className={cn("text-sm", "font-medium", "text-green-700")}>
-                Aadhaar verified through DigiLocker
-              </p>
-            </div>
-          ) : (
-            <>
-              <Button
-                type="button"
-                onClick={handleDigilockerSubmit}
-                disabled={!hasTwelveAadhaarDigits || isRequestingDigilocker}
-                className={cn(
-                  "w-full",
-                  "h-12",
-                  "rounded-xl",
-                  "bg-[#1c2b4f]",
-                  "hover:bg-[#16223f]",
-                  "text-white",
-                  "text-base",
-                  "font-bold",
-                  "shadow-sm",
-                  "transition-all",
-                  "disabled:opacity-50",
-                )}
-              >
-                {isRequestingDigilocker ? (
-                  <span
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "justify-center",
-                      "gap-2",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "w-4",
-                        "h-4",
-                        "border-2",
-                        "border-white/70",
-                        "border-t-transparent",
-                        "rounded-full",
-                        "animate-spin",
-                      )}
-                    />
-                    Opening DigiLocker...
-                  </span>
-                ) : (
-                  <span
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "justify-center",
-                      "gap-2",
-                    )}
-                  >
-                    <ShieldCheck className={cn("w-4", "h-4")} />
-                    {digilockerStatus === "failed"
-                      ? "Retry DigiLocker verification"
-                      : "Verify Aadhaar with DigiLocker"}
-                  </span>
-                )}
-              </Button>
-              <p
-                className={cn(
-                  "text-[11px]",
-                  "text-gray-500",
-                  "mt-2",
-                  "text-center",
-                )}
-              >
-                {hasTwelveAadhaarDigits
-                  ? "Submit to open DigiLocker and give consent for your Aadhaar."
-                  : "Enter all 12 digits of your Aadhaar to continue."}
-              </p>
-            </>
-          )}
-        </div>
-      </div>
-
       <div className={cn("w-full", "mt-4")}>
         <label
           className={cn(
@@ -1857,7 +1893,7 @@ export function Step2PersonalDetails({
             <div className={cn("text-[10px]", "text-gray-500", "mb-3")}>
               JPG, PNG or PDF
               <br />
-              (Max 5MB)
+              (Max 10MB)
             </div>
             <FileUpload
               accept=".jpg,.jpeg,.png,.pdf"
@@ -1906,7 +1942,7 @@ export function Step2PersonalDetails({
             <div className={cn("text-[10px]", "text-gray-500", "mb-3")}>
               JPG, PNG or PDF
               <br />
-              (Max 5MB)
+              (Max 10MB)
               <br />
               Note: Please upload a single PDF containing both side Aadhaar
               image
@@ -1969,7 +2005,7 @@ export function Step2PersonalDetails({
             <div className={cn("text-[10px]", "text-gray-500", "mb-3")}>
               JPG, PNG or PDF
               <br />
-              (Max 5MB)
+              (Max 10MB)
             </div>
             <FileUpload
               accept=".jpg,.jpeg,.png,.pdf"

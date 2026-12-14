@@ -100,6 +100,16 @@ export const otpVerificationSchema = z.object({
 });
 
 // Step 2: Personal details
+export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const requiredDocumentFile = (requiredMessage: string) =>
+  z
+    .instanceof(File, { message: requiredMessage })
+    .refine(
+      (file) => file.size <= MAX_DOCUMENT_SIZE_BYTES,
+      "File size must be 10MB or less",
+    );
+
 export const personalDetailsSchema = z.object({
   panNumber: z
     .string()
@@ -152,10 +162,11 @@ export const personalDetailsSchema = z.object({
       z.string().regex(/^\d{6}$/, "Pin code must be 6 digits"),
     ])
     .optional(),
-  panImage: z.instanceof(File, { message: "PAN image is required" }),
-  aadhaarImage: z.instanceof(File, { message: "Aadhaar image is required" }),
-  salarySlipImage: z.instanceof(File).optional(),
-  bankStatementImage: z.instanceof(File).optional(),
+  // Documents
+  panImage: requiredDocumentFile("PAN image is required"),
+  aadhaarImage: requiredDocumentFile("Aadhaar image is required"),
+  salarySlipImage: requiredDocumentFile("Salary slip is required"),
+  bankStatementImage: requiredDocumentFile("Bank statement is required"),
   consentOne: z
     .boolean()
     .refine(

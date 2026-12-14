@@ -402,7 +402,11 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
 
   return (
     <Dialog open={Boolean(session)} onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="sm:max-w-[460px] rounded-2xl">
+      <DialogContent
+        className="sm:max-w-[460px] rounded-2xl"
+        onPointerDownOutside={(e) => e.preventDefault()}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-[17px] font-bold text-[#1c2b4f]">
             <ShieldCheck className="w-5 h-5 text-green-600" />
