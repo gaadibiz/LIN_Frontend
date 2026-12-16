@@ -1009,8 +1009,8 @@ export function Step2PersonalDetails({
 
         {/* Aadhaar verification through DigiLocker. type="button" is load-bearing: this
             sits inside the application form, and a bare <button> would submit it. */}
-        <div className="mt-3">
-          {digilockerStatus === "verified" ? (
+        <div className="mt-3 space-y-3">
+          {digilockerStatus === "verified" && (
             <div
               className={cn(
                 "flex",
@@ -1031,7 +1031,8 @@ export function Step2PersonalDetails({
                 Aadhaar verified through DigiLocker
               </p>
             </div>
-          ) : (
+          )}
+          {(digilockerStatus !== "verified" || panStatus !== "verified") && (
             <>
               <Button
                 type="button"
@@ -1085,7 +1086,9 @@ export function Step2PersonalDetails({
                     <ShieldCheck className={cn("w-4", "h-4")} />
                     {digilockerStatus === "failed"
                       ? "Retry DigiLocker verification"
-                      : "Verify Aadhaar with DigiLocker"}
+                      : digilockerStatus === "verified"
+                        ? "Verify PAN with DigiLocker"
+                        : "Verify Aadhaar with DigiLocker"}
                   </span>
                 )}
               </Button>
@@ -1098,7 +1101,9 @@ export function Step2PersonalDetails({
                 )}
               >
                 {hasTwelveAadhaarDigits
-                  ? "Submit to open DigiLocker and give consent for your Aadhaar."
+                  ? digilockerStatus === "verified"
+                    ? "Submit to open DigiLocker and verify your PAN."
+                    : "Submit to open DigiLocker and give consent for your Aadhaar."
                   : "Enter all 12 digits of your Aadhaar to continue."}
               </p>
             </>
