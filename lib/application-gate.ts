@@ -48,7 +48,13 @@ export const IN_PROCESS_LABEL = "In Process";
 // the backend marks those DISBURSED or COMPLETED. Everything else (still in process,
 // approved but not yet paid out, rejected) has nothing to pay back yet, so the Repay Loan
 // tab lists exactly the applications the dashboard shows as "Disbursed" or "Completed".
-const REPAYABLE_STATUSES = new Set(["DISBURSED", "COMPLETED"]);
+const REPAYABLE_STATUSES = new Set([
+  "DISBURSED",
+  "COMPLETED",
+  "OVERDUE",
+  "LIVE",
+  "PARTIALLY_PAID",
+]);
 
 export function isRepayableApplication(
   application: GateApplication | null | undefined,
