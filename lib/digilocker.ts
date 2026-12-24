@@ -310,6 +310,9 @@ export interface AadhaarProfile {
   // DigiLocker may also verify PAN from the same consent flow.
   panNumber?: string;
   panVerified?: boolean;
+  // Set only when the reason is new since the attempt began. The backend keeps the last
+  // attempt's reason on the profile, and repeating that one could be a false alarm.
+  panReason?: string;
 }
 
 /**
@@ -395,6 +398,63 @@ const readFetchEvidence = (verification: Record<string, unknown>): string | null
  * matched on the very first poll — closing the popup before the customer had signed in,
  * and validating an Aadhaar that DigiLocker had never confirmed.
  */
+export interface PanDetails {
+  panNumber: string | null;
+  panVerified: boolean;
+  /** Why DigiLocker gave no PAN, e.g. PAN_NOT_LINKED. Null once a PAN is verified. */
+  panReason: string | null;
+}
+
+const isTrue = (value: unknown): boolean => String(value).toLowerCase() === 'true';
+
+/**
+ * The PAN half of the consent, from a complete-profile response.
+ *
+ * `panDigilocker` is the backend's answer about DigiLocker itself; `panVerification` is
+ * the customer's PAN record, however it was verified. A verified PAN in either one wins,
+ * so a leftover PAN_NOT_LINKED can never hide a PAN that is actually there.
+ */
+export const readPan = (res: unknown): PanDetails => {
+  const { profile, verification } = locateVerification(res);
+  const root = asRecord(res);
+  const digilocker = [profile, verification, asRecord(root.data), root]
+    .map((source) => asRecord(source.panDigilocker))
+    .find((record) => Object.keys(record).length > 0) ?? {};
+  const record = asRecord(profile.panVerification);
+
+  const sources = [
+    { panNumber: asNonEmptyString(digilocker.panNumber), panVerified: isTrue(digilocker.verified) },
+    { panNumber: asNonEmptyString(record.panNumber), panVerified: isTrue(record.verified) },
+    {
+      panNumber: asNonEmptyString(verification.panNumber),
+      panVerified: isTrue(verification.panVerified),
+    },
+  ];
+  const best =
+    sources.find((pan) => pan.panNumber && pan.panVerified) ??
+    sources.find((pan) => pan.panVerified) ??
+    sources.find((pan) => pan.panNumber) ??
+    sources[0];
+
+  return { ...best, panReason: best.panVerified ? null : asNonEmptyString(digilocker.reason) };
+};
+
+/** One profile read for a verified PAN. Null when there is none yet, or the read failed. */
+export const fetchVerifiedPan = async (): Promise<string | null> => {
+  try {
+    const pan = readPan(await apiClient.getCompleteProfile());
+    return pan.panVerified ? pan.panNumber : null;
+  } catch {
+    return null;
+  }
+};
+
+/** What to tell the customer when the Aadhaar came through and the PAN did not. */
+export const describeMissingPan = (panReason?: string | null): string =>
+  panReason === 'PAN_NOT_LINKED'
+    ? 'DigiLocker did not share your PAN. It is either not linked to your DigiLocker account or was not selected on the consent screen. Select PAN and try again, or enter it below and verify it.'
+    : 'We have not received your PAN from DigiLocker yet. It will fill in by itself if it arrives. You can also enter it below and verify it.';
+
 /**
  * Has the record moved on since the attempt began?
  *
@@ -405,7 +465,7 @@ const readFetchEvidence = (verification: Record<string, unknown>): string | null
  */
 const hasMovedSince = (
   baseline: AadhaarSnapshot,
-  current: { aadhaarNumber: string; verification: Record<string, unknown> },
+  current: { aadhaarNumber: string; verification: Record<string, unknown>; pan: PanDetails },
 ): boolean => {
   if (baseline.aadhaarNumber !== current.aadhaarNumber) return true;
 
@@ -413,6 +473,11 @@ const hasMovedSince = (
     current.verification.verified === true ||
     String(current.verification.verified).toLowerCase() === 'true';
   if (isVerified && !baseline.verified) return true;
+
+  // The PAN arriving counts too: a customer whose Aadhaar was already verified comes back
+  // through DigiLocker only for the PAN, and the Aadhaar record may not move at all.
+  if (current.pan.panVerified && !baseline.panVerified) return true;
+  if (current.pan.panNumber && current.pan.panNumber !== baseline.panNumber) return true;
 
   const fetchedAt = readFetchedAt(current.verification);
   return Boolean(fetchedAt) && fetchedAt !== baseline.fetchedAt;
@@ -457,11 +522,13 @@ export const readAadhaarProfile = (
     );
   }
 
+  const pan = readPan(res);
+
   // Nothing above can tell a record written a minute ago from one written last week. When
   // the caller has no signal that the customer has finished, the record must have actually
   // moved since this attempt began — otherwise the consent window is closed and the form
   // says "verified" before the customer has even seen DigiLocker.
-  if (requireChange && baseline && !hasMovedSince(baseline, { aadhaarNumber, verification })) {
+  if (requireChange && baseline && !hasMovedSince(baseline, { aadhaarNumber, verification, pan })) {
     traceWait('the record has not moved since this attempt started — this is the OLD one, still waiting', {
       baseline,
     });
@@ -477,24 +544,16 @@ export const readAadhaarProfile = (
     asNonEmptyString(profile.name) ||
     undefined;
 
-  const panVerification = asRecord(profile.panVerification);
-  const panNumber =
-    asNonEmptyString(panVerification.panNumber) ||
-    asNonEmptyString(verification.panNumber) ||
-    undefined;
-  const panVerified =
-    panVerification.verified === true ||
-    String(panVerification.verified).toLowerCase() === 'true' ||
-    verification.panVerified === true ||
-    String(verification.panVerified).toLowerCase() === 'true';
-
   return {
     aadhaarNumber,
     name,
     dob: asNonEmptyString(verification.dob) || asNonEmptyString(profile.dob) || undefined,
     gender: asNonEmptyString(verification.gender) || asNonEmptyString(profile.gender) || undefined,
-    ...(panNumber ? { panNumber } : {}),
-    ...(panVerified ? { panVerified: true } : {}),
+    ...(pan.panNumber ? { panNumber: pan.panNumber } : {}),
+    ...(pan.panVerified ? { panVerified: true } : {}),
+    ...(pan.panReason && baseline && baseline.panReason !== pan.panReason
+      ? { panReason: pan.panReason }
+      : {}),
   };
 };
 
@@ -558,11 +617,15 @@ export interface AadhaarSnapshot {
   aadhaarNumber: string | null;
   fetchedAt: string | null;
   verified: boolean;
+  panNumber: string | null;
+  panVerified: boolean;
+  panReason: string | null;
 }
 
 export const readAadhaarSnapshot = (res: unknown): AadhaarSnapshot => {
   const { verification } = locateVerification(res);
   return {
+    ...readPan(res),
     aadhaarNumber: asNonEmptyString(verification.aadhaarNumber),
     fetchedAt: readFetchedAt(verification),
     verified:
@@ -612,6 +675,52 @@ export const checkAadhaarOnProfile = async (
     traceWait('the complete-profile call failed — will try again', err);
     return null;
   }
+};
+
+// The backend saves the PAN after the Aadhaar, so the first profile read that shows the
+// Aadhaar usually has no PAN on it yet. This is how long to keep looking for it. Bounded,
+// because a customer may not have shared a PAN at all, and the Aadhaar is good without it.
+export const PAN_WAIT_MS = 20_000;
+const PAN_WAIT_INTERVAL_MS = 2000;
+// A new "no PAN" answer is believed once this many reads in a row repeat it, so the
+// customer is not kept waiting the full window for a PAN they did not share.
+const PAN_REFUSAL_READS = 3;
+
+/**
+ * Keeps reading the profile until the verified PAN joins an already confirmed Aadhaar.
+ *
+ * Never fails the attempt: when the PAN does not arrive in time, the latest details are
+ * returned as they stand and the form asks for the PAN instead.
+ */
+export const waitForPanDetails = async (
+  aadhaarProfile: AadhaarProfile,
+  isCancelled: () => boolean = () => false,
+  options: AadhaarCheckOptions = {},
+  timeoutMs: number = PAN_WAIT_MS,
+): Promise<AadhaarProfile> => {
+  const deadline = Date.now() + timeoutMs;
+  let latest = aadhaarProfile;
+  let refusals = 0;
+
+  while (!(latest.panNumber && latest.panVerified)) {
+    if (isCancelled()) return latest;
+    refusals = latest.panReason ? refusals + 1 : 0;
+    if (refusals >= PAN_REFUSAL_READS) {
+      traceStop('DigiLocker gave no PAN for this attempt', latest.panReason);
+      return latest;
+    }
+    if (Date.now() >= deadline) {
+      traceStop('the aadhaar is confirmed but no verified PAN reached the profile in time', latest);
+      return latest;
+    }
+    traceWait('aadhaar is on the profile, the verified PAN is not — still looking');
+    await new Promise((resolve) => setTimeout(resolve, PAN_WAIT_INTERVAL_MS));
+    if (isCancelled()) return latest;
+    // The Aadhaar has already been accepted, so the record need not move again.
+    latest = (await checkAadhaarOnProfile({ ...options, requireChange: false })) ?? latest;
+  }
+
+  return latest;
 };
 
 const POLL_TIMEOUT_MS = 5 * 60 * 1000; // DigiLocker sign-in + OTP takes a while

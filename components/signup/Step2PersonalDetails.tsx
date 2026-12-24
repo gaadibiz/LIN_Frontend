@@ -48,8 +48,11 @@ import {
 import { DigilockerModal } from "@/components/signup/DigilockerModal";
 import {
   describeFailure,
+  describeMissingPan,
   fetchDigilockerSession,
+  fetchVerifiedPan,
   openConsentPopup,
+  readPan,
   steerPopupTo,
   toIsoDate,
   trace,
@@ -81,6 +84,8 @@ export function Step2PersonalDetails({
   const [isLoading, setIsLoading] = useState(false);
   const [isVerifyingPan, setIsVerifyingPan] = useState(false);
   const [panStatus, setPanStatus] = useState<"idle" | "verified">("idle");
+  // Why DigiLocker gave no PAN, as shown under the PAN field; null when there is no issue.
+  const [panIssue, setPanIssue] = useState<string | null>(null);
   const [aadhaarStatus, setAadhaarStatus] = useState<
     "idle" | "checking" | "valid" | "invalid"
   >("idle");
@@ -173,12 +178,9 @@ export function Step2PersonalDetails({
           }
         }
 
-        const targetPan = profile?.panVerification?.panNumber
-          ? String(profile.panVerification.panNumber).trim().toUpperCase()
-          : "";
-        const isPanVerifiedOnProfile =
-          profile?.panVerification?.verified === true ||
-          String(profile?.panVerification?.verified).toLowerCase() === "true";
+        const pan = readPan(res);
+        const targetPan = (pan.panNumber || "").toUpperCase();
+        const isPanVerifiedOnProfile = pan.panVerified;
         if (isPanVerifiedOnProfile) {
           if (targetPan) {
             verifiedPansRef.current.add(targetPan);
@@ -248,6 +250,36 @@ export function Step2PersonalDetails({
     }
     setPanStatus("idle");
   }, [panNumber]);
+
+  // The backend can save the PAN after we have already said it is missing. Keep looking
+  // for a while, and whenever the customer returns to this tab, so the alert corrects
+  // itself instead of staying wrong. A PAN the customer typed is never overwritten.
+  React.useEffect(() => {
+    if (!panIssue) return;
+    let stopped = false;
+
+    const check = async () => {
+      const found = (await fetchVerifiedPan())?.toUpperCase();
+      if (stopped || !found) return;
+      verifiedPansRef.current.add(found);
+      const current = String(watch("panNumber") || "")
+        .trim()
+        .toUpperCase();
+      if (!current) setValue("panNumber", found, { shouldValidate: true });
+      if (!current || current === found) setPanStatus("verified");
+      setPanIssue(null);
+    };
+
+    const timer = window.setInterval(check, 5000);
+    const giveUp = window.setTimeout(() => window.clearInterval(timer), 120_000);
+    window.addEventListener("focus", check);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.clearTimeout(giveUp);
+      window.removeEventListener("focus", check);
+    };
+  }, [panIssue, setValue, watch]);
 
   React.useEffect(() => {
     const normalized = String(professionalEmail || "")
@@ -613,6 +645,7 @@ export function Step2PersonalDetails({
       `step 2/7 — consent window ${popup ? "opened" : "REFUSED by the browser"}`,
     );
 
+    setPanIssue(null);
     setIsRequestingDigilocker(true);
     try {
       const { session, error } = await fetchDigilockerSession(digits);
@@ -695,6 +728,19 @@ export function Step2PersonalDetails({
     digilockerPopupRef.current = null;
     setDigilockerPopup(null);
     setDigilockerSession(null);
+
+    // A retry made only for the PAN must not take away an Aadhaar that is already verified.
+    if (
+      status !== "success" &&
+      digilockerStatus === "verified" &&
+      verifiedAadhaarRef.current &&
+      verifiedAadhaarRef.current === digilockerAadhaarRef.current
+    ) {
+      const message = reason ? describeFailure(reason) : describeMissingPan();
+      setPanIssue(message);
+      toast.error(message);
+      return;
+    }
 
     if (status !== "success") {
       traceStop(
@@ -806,6 +852,11 @@ export function Step2PersonalDetails({
       trace("VERIFIED — the form is unlocked");
       setDigilockerStatus("verified");
       toast.success("Aadhaar verified through DigiLocker.");
+      if (!profile?.panNumber && !String(watch("panNumber") || "").trim()) {
+        const message = describeMissingPan(profile?.panReason);
+        setPanIssue(message);
+        toast.error(message);
+      }
       return;
     }
 
@@ -1103,7 +1154,7 @@ export function Step2PersonalDetails({
                 {hasTwelveAadhaarDigits
                   ? digilockerStatus === "verified"
                     ? "Submit to open DigiLocker and verify your PAN."
-                    : "Submit to open DigiLocker and give consent for your Aadhaar."
+                    : "Submit to open DigiLocker and give consent. Select both Aadhaar and PAN."
                   : "Enter all 12 digits of your Aadhaar to continue."}
               </p>
             </>
@@ -1192,6 +1243,11 @@ export function Step2PersonalDetails({
                 <ShieldCheck className={cn("w-4", "h-4", "shrink-0")} />
                 PAN verified successfully!
               </div>
+            )}
+            {panIssue && panStatus !== "verified" && !panNumber && (
+              <p role="alert" className={cn("text-red-600", "text-sm", "mt-2")}>
+                {panIssue}
+              </p>
             )}
             {errors.panNumber && (
               <p className={cn("text-red-500", "text-sm", "mt-1")}>
@@ -2290,6 +2346,7 @@ export function Step2PersonalDetails({
         onClose={handleDigilockerCancel}
         onComplete={handleDigilockerComplete}
         onReopen={handleDigilockerReopen}
+        waitForPan={panStatus !== "verified"}
       />
 
       {/* Age eligibility alert — age is derived from the DOB on the verified PAN/Aadhaar */}

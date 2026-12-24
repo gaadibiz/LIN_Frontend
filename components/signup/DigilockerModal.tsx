@@ -28,6 +28,7 @@ import {
   pollForAadhaarDetails,
   readCompletionMessage,
   readRedirectOrigin,
+  waitForPanDetails,
   type AadhaarCheckOptions,
   type AadhaarProfile,
   type AadhaarSnapshot,
@@ -61,9 +62,12 @@ interface DigilockerModalProps {
   // Re-opens the consent window; runs from this component's click, so it counts as a
   // fresh user gesture and the popup blocker allows it.
   onReopen: () => void
+  // Set by a form that also needs the PAN: once the Aadhaar is confirmed, the profile is
+  // read a little longer so the PAN can arrive before the attempt is handed over.
+  waitForPan?: boolean
 }
 
-export function DigilockerModal({ session, popup, onClose, onComplete, onReopen }: DigilockerModalProps) {
+export function DigilockerModal({ session, popup, onClose, onComplete, onReopen, waitForPan = false }: DigilockerModalProps) {
   // Both completion signals below can fire for the same session; whichever lands first
   // wins and the other is ignored.
   const settledRef = React.useRef(false)
@@ -76,6 +80,13 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
   // A decision is already in flight. Not state: state would change `decide`'s identity
   // and restart the watcher effect that calls it.
   const decisionRef = React.useRef(false)
+  // The confirmed Aadhaar, held while the PAN is still being waited for.
+  const heldRef = React.useRef<AadhaarProfile | null>(null)
+  const [isWaitingForPan, setIsWaitingForPan] = React.useState(false)
+  const waitForPanRef = React.useRef(waitForPan)
+  React.useEffect(() => {
+    waitForPanRef.current = waitForPan
+  }, [waitForPan])
 
   // What the Aadhaar record looked like before this attempt, and whether it has been read
   // yet. Nothing may check the profile until it has: the customer's profile usually still
@@ -135,6 +146,27 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
     settleRef.current = settle
   }, [settle])
 
+  // Every success goes through here. The Aadhaar lands on the profile before the PAN does,
+  // so settling on the Aadhaar alone stopped all polling and left the PAN field empty.
+  // The consent window stays open meanwhile, since the backend may still be working in it.
+  const succeed = React.useCallback(async (profile: AadhaarProfile) => {
+    const attempt = sessionRef.current
+    if (!attempt || settledRef.current || heldRef.current) return
+    heldRef.current = profile
+
+    let details = profile
+    if (waitForPanRef.current) {
+      setIsWaitingForPan(true)
+      const isStale = () => settledRef.current || sessionRef.current !== attempt
+      details = await waitForPanDetails(profile, isStale, checkOptions(false))
+      if (isStale()) return
+      setIsWaitingForPan(false)
+    }
+
+    popupRef.current?.close()
+    settleRef.current("success", details)
+  }, [checkOptions])
+
   React.useEffect(() => {
     if (!session) return
     trace('step 5/7 — waiting panel open, consent window pointed at DigiLocker')
@@ -143,6 +175,8 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
     setPollAttempt(0)
     setIsConfirming(false)
     decisionRef.current = false
+    heldRef.current = null
+    setIsWaitingForPan(false)
 
     let cancelled = false
     baselineRef.current = null
@@ -179,7 +213,7 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
     timeoutMs: number,
     requireChange: boolean,
   ) => {
-    if (settledRef.current || decisionRef.current) return
+    if (settledRef.current || decisionRef.current || heldRef.current) return
     decisionRef.current = true
     setIsConfirming(true)
     trace(`step 6/7 — deciding the attempt, prompted by: ${reason}`, {
@@ -200,15 +234,15 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
 
     setIsConfirming(false)
     decisionRef.current = false
-    if (settledRef.current) return
+    if (settledRef.current || heldRef.current) return
 
     if (!profile) {
       traceStop(`nothing usable on the profile after ${reason} — failing the attempt`)
       settleRef.current("failed")
       return
     }
-    settleRef.current("success", profile)
-  }, [checkOptions])
+    succeed(profile)
+  }, [checkOptions, succeed])
 
   // A failure needs no confirming: nothing was written, so there is nothing to check.
   const handleAnnouncedResult = React.useCallback(
@@ -216,7 +250,9 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
       if (settledRef.current) return
       if (status !== "success") {
         popupRef.current?.close()
-        settleRef.current("failed", undefined, reason)
+        // The Aadhaar is already confirmed, so only the PAN can have failed.
+        if (heldRef.current) settleRef.current("success", heldRef.current)
+        else settleRef.current("failed", undefined, reason)
         return
       }
       // The requestId has already been matched against this attempt, so the record is
@@ -313,11 +349,11 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
     let cancelled = false
 
     pollForAadhaarDetails(
-      () => cancelled || settledRef.current,
+      () => cancelled || settledRef.current || Boolean(heldRef.current),
       setPollAttempt,
       checkOptions(true),
     ).then((profile) => {
-      if (cancelled || settledRef.current) return
+      if (cancelled || settledRef.current || heldRef.current) return
 
       if (!profile) {
         // Ran out of time with no Aadhaar on the profile. Consent either never finished
@@ -329,15 +365,14 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
         return
       }
 
-      trace('the background poll found the details — closing the consent window')
-      popupRef.current?.close()
-      settleRef.current("success", profile)
+      trace('the background poll found the details')
+      succeed(profile)
     })
 
     return () => {
       cancelled = true
     }
-  }, [session, baselineReady, checkOptions])
+  }, [session, baselineReady, checkOptions, succeed])
 
   // The customer says they are done. Shorter window than an announced success: they are
   // sitting in front of the form waiting, and if the backend has written nothing by now
@@ -359,10 +394,7 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
       // A single read, and only ever to succeed early: coming back to this tab does not
       // mean the customer finished, so nothing here may fail the attempt.
       checkAadhaarOnProfile(checkOptions(true)).then((profile) => {
-        if (profile && !settledRef.current && !decisionRef.current) {
-          popupRef.current?.close()
-          settleRef.current("success", profile)
-        }
+        if (profile && !settledRef.current && !decisionRef.current) succeed(profile)
       })
     }
 
@@ -372,7 +404,7 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
       window.removeEventListener("focus", checkNow)
       document.removeEventListener("visibilitychange", checkNow)
     }
-  }, [session, baselineReady, checkOptions])
+  }, [session, baselineReady, checkOptions, succeed])
 
   // A popup gives no "closed" event, so it has to be watched. Closing it without a result
   // is not treated as a failure — the user may have dismissed it by accident, so the
@@ -438,12 +470,14 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
             <>
               <Loader2 className="w-10 h-10 text-red-600 animate-spin" />
               <p className="text-sm text-gray-600 text-center">
-                {isConfirming
+                {isWaitingForPan
+                  ? "Aadhaar confirmed. Fetching your PAN…"
+                  : isConfirming
                   ? "Confirming your Aadhaar details…"
                   : `Waiting for you to finish in the DigiLocker ${surface}…`}
               </p>
               <p className="text-[11px] text-gray-400 text-center">
-                {isConfirming
+                {isConfirming || isWaitingForPan
                   ? "DigiLocker is done — saving the details to your application."
                   : pollAttempt > 0
                     ? `Checking your Aadhaar details… (attempt ${pollAttempt})`
@@ -452,10 +486,10 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen 
               <Button
                 type="button"
                 onClick={decideFromProfile}
-                disabled={isConfirming}
+                disabled={isConfirming || isWaitingForPan}
                 className="w-full h-11 rounded-xl bg-[#1c2b4f] hover:bg-[#16223f] text-white text-sm font-bold"
               >
-                {isConfirming ? "Checking…" : "I have completed verification"}
+                {isConfirming || isWaitingForPan ? "Checking…" : "I have completed verification"}
               </Button>
               <button
                 type="button"
