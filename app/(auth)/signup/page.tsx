@@ -145,7 +145,7 @@ function SignupContent() {
         if (res && res.profile) {
           const p = res.profile as any;
 
-          // In process, or rejected inside 15-day cooldown -> blocked from new application
+          // In process, or rejected inside the 30-day window -> blocked from new application
           const block = getApplicationBlock(p.loanApplications);
           if (block) {
             toast.error(applicationBlockMessage(block));

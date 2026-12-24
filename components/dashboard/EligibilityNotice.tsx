@@ -42,8 +42,8 @@ export function EligibilityNotice({ block, aadhaarNumber }: EligibilityNoticePro
           </p>
         </div>
 
-        {/* When they become eligible. Only the two waits have a date; an in-process block
-            has no date to give, because it depends on the review finishing. */}
+        {/* When they become eligible. A reloan held up by an open application has no date to
+            give, because it depends on the review finishing. */}
         {isWait && block.availableFrom && (
           <div className="mt-8 bg-[#fdf6f6] border border-red-100 rounded-2xl py-5 px-6 flex items-center gap-4">
             <div className="flex-shrink-0 bg-red-100 p-3 rounded-xl">

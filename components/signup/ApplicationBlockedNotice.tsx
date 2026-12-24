@@ -15,7 +15,7 @@ interface ApplicationBlockedNoticeProps {
 // either one is still in process, or their last one was rejected inside the cooldown.
 export function ApplicationBlockedNotice({ block, aadhaarNumber }: ApplicationBlockedNoticeProps) {
   if (block.kind === "in-process") {
-    const { application, appliedOn } = block;
+    const { application, appliedOn, availableFrom, daysRemaining } = block;
 
     return (
       <div className="w-full py-8 flex flex-col items-center">
@@ -32,8 +32,9 @@ export function ApplicationBlockedNotice({ block, aadhaarNumber }: ApplicationBl
         </h3>
         <p className="text-[#6b7280] mb-8 text-center text-sm font-medium px-4 max-w-[380px] leading-relaxed">
           Our team is currently reviewing the loan application you have already submitted.
-          Only one application can be processed at a time, so a new one can be submitted
-          once this one is completed.
+          A new application can be submitted from{" "}
+          <span className="font-bold text-[#1c2b4f]">{formatCooldownDate(availableFrom)}</span>{" "}
+          ({daysRemaining === 1 ? "1 day" : `${daysRemaining} days`} to go).
         </p>
 
         <div className="bg-[#fdf6f6] border border-red-100 w-full max-w-[380px] py-5 px-6 rounded-2xl space-y-3 mb-6">

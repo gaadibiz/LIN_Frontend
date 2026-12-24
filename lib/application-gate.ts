@@ -1,16 +1,17 @@
 // Answers one question for the whole app: may this user file a new loan application?
 //
-// Two rules can say no:
-//   1. In process — an application they already filed has not been decided yet. One case
-//      per applicant is worked at a time, so a second application cannot be opened while
-//      the first is still being processed.
-//   2. Cooldown — their last application was rejected less than 15 days ago
+// Two rules can say no, and both run for 30 days:
+//   1. In process — an application entered one of RESTRICTED_STATUSES (in process / on hold)
+//      less than 30 days ago. Counted from when it entered that status.
+//   2. Cooldown — their last application was rejected less than 30 days ago
 //      (see lib/reapply-cooldown.ts).
 //
-// A case becomes available again the moment it is decided: approved (reloan) or rejected
-// (after the cooldown). Like the cooldown, this is the frontend half — it reads the
-// applications on the logged-in profile, and the backend must refuse a second application
-// too, for anything that bypasses this UI.
+// Any other status imposes no wait: a disbursed loan, for one, never blocks a fresh
+// application here — whether it is granted is decided when that application is assessed.
+//
+// This is the frontend half. It reads the applications on the logged-in profile, so the
+// backend must refuse a second application too, for other channels and anything that
+// bypasses this UI. It does so by answering with code APPLICATION_BLOCKED_CODE.
 
 import { getSubmittedApplications } from "./application-status";
 import {
@@ -24,16 +25,43 @@ import {
 
 export type GateApplication = RejectableApplication & {
   loanAmount?: number | null;
+  // Set by the backend once repayment has been verified, which can be well before Accounts
+  // moves the loan to Closed. Absent means "not verified", never "repaid".
+  fullyRepaid?: boolean | null;
 };
 
-// Statuses that mean the case is finished, one way or another. Anything else — including a
-// row with no status at all — counts as still in process: an undecided application must
-// never read as free to reapply just because the backend used a status we don't know yet.
+// The statuses that hold back a fresh application for REAPPLY_COOLDOWN_DAYS, besides
+// rejection. THIS LIST IS THE BUSINESS DECISION: add or remove a status here and every
+// entry point follows. A status that is not listed imposes no restriction.
+const ON_HOLD_STATUSES = new Set(["HOLD", "ON_HOLD"]);
+const RESTRICTED_STATUSES = new Set([
+  "PENDING",
+  "SUBMITTED",
+  "IN_PROCESS",
+  "IN_PROGRESS",
+  "PROCESSING",
+  "UNDER_REVIEW",
+  ...ON_HOLD_STATUSES,
+]);
+
+// "In Process", "in-process" and "IN_PROCESS" are the same status. A row with no status is
+// a newly filed one, which the dashboard likewise shows as PENDING.
+const normaliseStatus = (status: unknown): string =>
+  String(status ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_") || "PENDING";
+
+// Statuses past the review stage. Anything else is labelled "In Process" on the dashboard.
+// That is only a label: RESTRICTED_STATUSES decides who has to wait.
 const DECIDED_STATUSES = new Set([
   "APPROVED",
   "REJECTED",
   "DECLINED",
   "DISBURSED",
+  "LIVE",
+  "OVERDUE",
+  "PARTIALLY_PAID",
   "CLOSED",
   "CANCELLED",
   "CANCELED",
@@ -60,28 +88,26 @@ export function isRepayableApplication(
   application: GateApplication | null | undefined,
 ): boolean {
   if (!application) return false;
-  return REPAYABLE_STATUSES.has(
-    String(application.status ?? "")
-      .trim()
-      .toUpperCase(),
-  );
+  return REPAYABLE_STATUSES.has(normaliseStatus(application.status));
 }
 
 // A loan that ran its full course and is finished. Reloan is offered on the strength of a
 // repaid loan, so "approved" and "disbursed" do not count: the money is still outstanding
 // and that case is not yet evidence of anything. An applicant with no finished loan is
 // offered Reapply instead — same form, but it is a fresh application, not a repeat one.
+//
+// Closure is entered by hand by Accounts, so a loan whose repayment the backend has verified
+// counts as finished even while its status still says it is open.
 const COMPLETED_STATUSES = new Set(["COMPLETED", "CLOSED", "SETTLED"]);
 
 export function isCompletedApplication(
   application: GateApplication | null | undefined,
 ): boolean {
   if (!application) return false;
-  return COMPLETED_STATUSES.has(
-    String(application.status ?? "")
-      .trim()
-      .toUpperCase(),
-  );
+  if (application.fullyRepaid === true && isRepayableApplication(application)) {
+    return true;
+  }
+  return COMPLETED_STATUSES.has(normaliseStatus(application.status));
 }
 
 // True when the profile carries at least one finished loan, i.e. the user qualifies for Reloan.
@@ -96,18 +122,13 @@ export function hasCompletedApplication(applications: unknown): boolean {
 // ---------------------------------------------------------------------------
 // The dashboard offers both, side by side, and they are NOT the same rule:
 //
-//   Reapply — file another application after waiting out the gap. Allowed once 15 days
-//             have passed since the last application was filed (and, as before, once any
-//             rejection cooldown has expired).
-//   Reloan  — take a fresh loan on the strength of a finished one. Allowed only when the
-//             customer has NOTHING still in process: every application they have filed
-//             must have reached a completed status. One undecided application anywhere
-//             blocks it, however many completed ones sit alongside.
+//   Reapply — file another application. Allowed unless the 30-day restriction is running.
+//   Reloan  — take a fresh loan on the strength of a finished one. On top of the
+//             restriction, nothing may still be in process and at least one loan must be
+//             finished: closed, or verified as fully repaid.
 //
 // Both are the frontend half of the rule. The backend must enforce the same thing for
 // anything that bypasses this UI.
-
-export const REAPPLY_AFTER_DAYS = 0;
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
@@ -119,12 +140,12 @@ const DAY_IN_MS = 24 * 60 * 60 * 1000;
  * rather than a one-line alert the customer cannot act on.
  */
 export interface EligibilityBlock {
-  kind: "reapply-wait" | "cooldown" | "in-process" | "no-completed-loan";
+  kind: "cooldown" | "in-process" | "no-completed-loan";
   title: string;
   message: string;
   // The applications that explain the block, newest first. Empty when nothing is pending.
   applications: GateApplication[];
-  // Set for the two waits: when the customer becomes eligible, and how long that is.
+  // Set when there is a wait: when the customer becomes eligible, and how long that is.
   availableFrom?: Date;
   daysRemaining?: number;
 }
@@ -172,64 +193,55 @@ const daysUntil = (target: Date, now: Date): number =>
   Math.max(1, Math.ceil((target.getTime() - now.getTime()) / DAY_IN_MS));
 
 /**
- * Why the customer may not reapply yet, or null when they may.
- *
- * Two independent waits, both 15 days: since the last application was filed, and — from
- * the existing cooldown — since a rejection. Whichever is still running is reported.
+ * Why the customer may not reapply yet, or null when they may. The same restriction that
+ * guards every other entry point, in the shape the dashboard panel displays.
  */
 export function getReapplyEligibilityBlock(
   applications: unknown,
   now: Date = new Date(),
 ): EligibilityBlock | null {
-  const cooldown = getReapplyBlock(applications, now);
-  if (cooldown) {
+  const block = getApplicationBlock(applications, now);
+  if (!block) return null;
+
+  if (block.kind === "in-process") {
     return {
-      kind: "cooldown",
-      title: `You can apply again after ${REAPPLY_COOLDOWN_DAYS} days`,
-      message: reapplyBlockMessage(cooldown),
-      applications: byNewest(
-        getSubmittedApplications<GateApplication>(applications).filter(
-          isRejectedApplication,
-        ),
-      ),
-      availableFrom: cooldown.reapplyFrom,
-      daysRemaining: cooldown.daysRemaining,
+      kind: "in-process",
+      title: "Your loan application is already in process",
+      message: applicationBlockMessage(block),
+      applications: [block.application],
+      availableFrom: block.availableFrom,
+      daysRemaining: block.daysRemaining,
     };
   }
 
-  const latest = getLatestApplication(applications);
-  const appliedOn = getApplicationDate(latest);
-  if (!latest || !appliedOn) return null; // Never applied: nothing to wait for.
-
-  const availableFrom = new Date(
-    appliedOn.getTime() + REAPPLY_AFTER_DAYS * DAY_IN_MS,
-  );
-  if (now.getTime() >= availableFrom.getTime()) return null;
-
-  const daysRemaining = daysUntil(availableFrom, now);
   return {
-    kind: "reapply-wait",
-    title: `You can reapply after ${REAPPLY_AFTER_DAYS} days`,
-    message:
-      `You submitted your last loan application on ${formatApplicationDate(appliedOn)}. ` +
-      `A new application can be submitted ${REAPPLY_AFTER_DAYS} days after the previous one, ` +
-      `so you can reapply from ${formatApplicationDate(availableFrom)}.`,
-    applications: [latest],
-    availableFrom,
-    daysRemaining,
+    kind: "cooldown",
+    title: `You can apply again after ${REAPPLY_COOLDOWN_DAYS} days`,
+    message: applicationBlockMessage(block),
+    applications: byNewest(
+      getSubmittedApplications<GateApplication>(applications).filter(
+        isRejectedApplication,
+      ),
+    ),
+    availableFrom: block.cooldown.reapplyFrom,
+    daysRemaining: block.cooldown.daysRemaining,
   };
 }
 
 /**
  * Why the customer may not take a reloan, or null when they may.
  *
- * Every application has to be finished — one still in process blocks it, whether they
- * have one application or several. A customer with no completed loan has nothing to
+ * The 30-day restriction applies here as well. Beyond it, one application still in process
+ * blocks a reloan, whether they have one application or several. A customer with no completed loan has nothing to
  * reloan against and is pointed at Reapply instead.
  */
 export function getReloanEligibilityBlock(
   applications: unknown,
+  now: Date = new Date(),
 ): EligibilityBlock | null {
+  const restriction = getReapplyEligibilityBlock(applications, now);
+  if (restriction) return restriction;
+
   const submitted = getSubmittedApplications<GateApplication>(applications);
   const inProcess = byNewest(submitted.filter(isInProcessApplication));
 
@@ -267,59 +279,87 @@ export function isInProcessApplication(
   application: GateApplication | null | undefined,
 ): boolean {
   if (!application) return false;
-  const status = String(application.status ?? "")
-    .trim()
-    .toUpperCase();
-  return !DECIDED_STATUSES.has(status);
+  return !DECIDED_STATUSES.has(normaliseStatus(application.status));
 }
 
-// The undecided application holding the applicant up, newest first, or null if none.
-export function getInProcessApplication(
-  applications: unknown,
-): GateApplication | null {
-  const open = getSubmittedApplications<GateApplication>(applications).filter(
-    isInProcessApplication,
+// When the application entered the status it is in now. For in-process statuses updatedAt is
+// not used: any edit to the row moves it, which would keep pushing the end date back. The
+// filing date is the right fallback there, as filing is what puts it in process. An
+// application is put on hold later than that, so for hold updatedAt is the closer guess.
+function getStatusEnteredDate(application: GateApplication): Date | null {
+  return (
+    parseDate(application.statusUpdatedAt) ??
+    (ON_HOLD_STATUSES.has(normaliseStatus(application.status))
+      ? parseDate(application.updatedAt)
+      : null) ??
+    parseDate(application.createdAt)
   );
-  // this reapply function  is commented now to open the reapply form  infinitely.
-  // if (open.length === 0)
-  return null;
+}
 
-  // return open.reduce((latest, application) => {
-  //   const a = new Date(String(application.createdAt ?? 0)).getTime() || 0;
-  //   const b = new Date(String(latest.createdAt ?? 0)).getTime() || 0;
-  //   return a > b ? application : latest;
-  // });
+interface InProcessBlock {
+  kind: "in-process";
+  application: GateApplication;
+  appliedOn: Date | null;
+  availableFrom: Date;
+  daysRemaining: number;
 }
 
 export type ApplicationBlock =
-  | { kind: "in-process"; application: GateApplication; appliedOn: Date | null }
+  | InProcessBlock
   | { kind: "cooldown"; cooldown: ReapplyBlock };
 
-// In process wins over the cooldown: an open case is the more immediate reason, and an
-// applicant with one is being worked on right now rather than waiting out a rejection.
+// The restricted application whose 30 days run out last, or null if none is still running.
+function getInProcessBlock(
+  applications: unknown,
+  now: Date,
+): InProcessBlock | null {
+  let latest: InProcessBlock | null = null;
+
+  for (const application of getSubmittedApplications<GateApplication>(
+    applications,
+  )) {
+    if (!RESTRICTED_STATUSES.has(normaliseStatus(application.status))) continue;
+    const since = getStatusEnteredDate(application);
+    if (!since) continue;
+
+    const availableFrom = new Date(
+      since.getTime() + REAPPLY_COOLDOWN_DAYS * DAY_IN_MS,
+    );
+    if (now.getTime() >= availableFrom.getTime()) continue;
+    if (latest && latest.availableFrom >= availableFrom) continue;
+
+    latest = {
+      kind: "in-process",
+      application,
+      appliedOn: getApplicationDate(application),
+      availableFrom,
+      daysRemaining: daysUntil(availableFrom, now),
+    };
+  }
+
+  return latest;
+}
+
+// When both rules apply, the one that ends later is reported, so the date shown is always
+// one the customer really can apply on.
 export function getApplicationBlock(
   applications: unknown,
   now: Date = new Date(),
 ): ApplicationBlock | null {
-  const inProcess = getInProcessApplication(applications);
-  if (inProcess) {
-    const applied = new Date(String(inProcess.createdAt ?? ""));
-    return {
-      kind: "in-process",
-      application: inProcess,
-      appliedOn: Number.isNaN(applied.getTime()) ? null : applied,
-    };
-  }
-
+  const inProcess = getInProcessBlock(applications, now);
   const cooldown = getReapplyBlock(applications, now);
+
+  if (inProcess && (!cooldown || inProcess.availableFrom >= cooldown.reapplyFrom)) {
+    return inProcess;
+  }
   return cooldown ? { kind: "cooldown", cooldown } : null;
 }
 
 export function applicationBlockMessage(block: ApplicationBlock): string {
   if (block.kind === "cooldown") return reapplyBlockMessage(block.cooldown);
   return (
-    "Your existing loan application is still in process. A new application can be " +
-    "submitted once the current one has been completed."
+    "You already have a loan application in process. A new application can be submitted " +
+    `from ${formatApplicationDate(block.availableFrom)}.`
   );
 }
 
@@ -330,13 +370,24 @@ export function formatApplicationStatus(
   const raw = String(status ?? "").trim();
   if (!raw) return IN_PROCESS_LABEL;
 
-  const upper = raw.toUpperCase();
+  const upper = normaliseStatus(raw);
   if (!DECIDED_STATUSES.has(upper)) return IN_PROCESS_LABEL;
 
   return upper
     .split(/[_\s]+/)
     .map((word) => word.charAt(0) + word.slice(1).toLowerCase())
     .join(" ");
+}
+
+// The error code the backend sends when it refuses an application under these same rules,
+// e.g. because the customer applied through another channel.
+export const APPLICATION_BLOCKED_CODE = "APPLICATION_BLOCKED";
+
+export function isApplicationBlockedError(error: unknown): boolean {
+  return (
+    error instanceof ApplicationBlockedError ||
+    (error as { code?: unknown } | null)?.code === APPLICATION_BLOCKED_CODE
+  );
 }
 
 // Raised when an application is attempted while a block is active.

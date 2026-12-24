@@ -125,7 +125,8 @@ class ApiClient {
           this.handleSessionExpired(errorMessage);
         }
 
-        throw new Error(errorMessage);
+        // `code` lets callers tell a refusal apart from a failure without reading the message.
+        throw Object.assign(new Error(errorMessage), { code: errorData?.code });
       }
 
       // Parse JSON response

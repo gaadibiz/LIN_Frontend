@@ -12,7 +12,7 @@ import {
   type ApplicationLike,
 } from "./application-status";
 
-export const REAPPLY_COOLDOWN_DAYS = 0;
+export const REAPPLY_COOLDOWN_DAYS = 30;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

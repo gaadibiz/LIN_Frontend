@@ -61,7 +61,7 @@ function ApplyNowContent() {
     const [isSubmittingDoc, setIsSubmittingDoc] = useState(false)
     const [isProfileComplete, setIsProfileComplete] = useState<boolean>(false)
     // Set from the profile: non-null while an application is in process, or a rejection
-    // is less than 15 days old.
+    // is less than 30 days old.
     const [applicationBlock, setApplicationBlock] = useState<ApplicationBlock | null>(null)
     const [blockedAadhaar, setBlockedAadhaar] = useState<string>("")
 
@@ -226,7 +226,7 @@ function ApplyNowContent() {
                 if (res && res.profile) {
                     const p = res.profile as any;
 
-                    // In process, or rejected less than 15 days ago -> the form is
+                    // In process, or rejected less than 30 days ago -> the form is
                     // replaced by a notice explaining which
                     setApplicationBlock(getApplicationBlock(p.loanApplications));
                     setBlockedAadhaar(p.aadhaarVerification?.aadhaarNumber || "");

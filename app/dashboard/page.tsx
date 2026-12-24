@@ -124,7 +124,7 @@ function ReloanFlow() {
     React.useState(false);
   const [isSubmittingDoc, setIsSubmittingDoc] = React.useState(false);
   // Set from the profile: non-null while an application is in process, or a rejection
-  // is less than 15 days old.
+  // is less than 30 days old.
   const [applicationBlock, setApplicationBlock] =
     React.useState<ApplicationBlock | null>(null);
   const [blockedAadhaar, setBlockedAadhaar] = React.useState<string>("");
@@ -163,7 +163,7 @@ function ReloanFlow() {
 
           setInternalIssue(Boolean(p.internalIssue));
 
-          // In process, or rejected less than 15 days ago -> the reloan form is
+          // In process, or rejected less than 30 days ago -> the reloan form is
           // replaced by a notice explaining which
           setApplicationBlock(getApplicationBlock(p.loanApplications));
           setBlockedAadhaar(p.aadhaarVerification?.aadhaarNumber || "");
@@ -637,7 +637,7 @@ function DashboardContent() {
 
   const [missingDocs, setMissingDocs] = React.useState<string[]>([]);
   const [hasApplication, setHasApplication] = React.useState(false);
-  // Reloan is earned by a finished loan; Reapply by waiting out the 15-day gap. Both rules
+  // Reloan is earned by a finished loan; Reapply by waiting out the 30-day restriction. Both rules
   // are computed from the applications themselves, so the raw list is kept here. It stays
   // null until the profile arrives, which is what tells the two tabs "not known yet".
   const [loanApplications, setLoanApplications] = React.useState<

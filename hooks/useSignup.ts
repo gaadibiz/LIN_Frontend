@@ -7,7 +7,7 @@ import { apiClient } from '@/lib/api';
 import { SignupFormData } from '@/lib/signup-schemas';
 import { submitLeadToKylas } from '@/lib/kylas';
 import { getClientIp } from '@/lib/getClientIP';
-import { assertCanApply, ApplicationBlockedError } from '@/lib/application-gate';
+import { assertCanApply, isApplicationBlockedError } from '@/lib/application-gate';
 
 interface UseSignupReturn {
   currentStep: number;
@@ -143,7 +143,7 @@ export function useSignup(): UseSignupReturn {
 
       // Last line of defence. Every flow that files an application funnels through here,
       // so nothing can report submitted: true while another application is still in
-      // process, or inside the 15-day cooldown after a rejection.
+      // process, or inside the 30-day cooldown after a rejection.
       await assertCanApply();
 
       const monthlyIncome = Number(basicDetails.monthlyIncome) || Number(basicDetails.monthlySalaryRange) || 30000;
@@ -316,7 +316,7 @@ export function useSignup(): UseSignupReturn {
           } catch (kycErr) {
             // A blocked application, or a missing Aadhaar, is a hard stop — unlike the
             // sync failures this swallows.
-            if (kycErr instanceof ApplicationBlockedError) throw kycErr;
+            if (isApplicationBlockedError(kycErr)) throw kycErr;
             if (kycErr instanceof AadhaarRequiredError) throw kycErr;
             console.error("KYC Sync Error (Non-blocking): ", kycErr);
           }
@@ -436,7 +436,7 @@ export function useSignup(): UseSignupReturn {
             try {
               await apiClient.verifyPan(data.panNumber);
             } catch (e: any) {
-              if (e.message?.toLowerCase().includes('already registered')) throw new Error('This PAN number is already registered with another account.');
+              if (e.message?.toLowerCase().includes('already registered') || e.message?.toLowerCase().includes('another account')) throw new Error('This PAN number is already registered with another account.');
             }
           }
 
@@ -486,7 +486,7 @@ export function useSignup(): UseSignupReturn {
       const lowerError = errorMsg.toLowerCase();
 
       let finalErrorMsg = '';
-      if (err instanceof ApplicationBlockedError) {
+      if (isApplicationBlockedError(err)) {
         // Clear token so on refresh they aren't considered logged in or pushed to step 2
         apiClient.clearToken();
         finalErrorMsg = errorMsg;

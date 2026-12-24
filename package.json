@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "test:unit": "playwright test -c playwright.unit.config.ts",
     "test:lighthouse": "lhci autorun",
     "sanity:deploy": "sanity deploy"
   },
