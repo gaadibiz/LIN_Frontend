@@ -80,6 +80,8 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
   // A decision is already in flight. Not state: state would change `decide`'s identity
   // and restart the watcher effect that calls it.
   const decisionRef = React.useRef(false)
+  // Identifies the newest decision, so a superseded one cannot report anything.
+  const decisionRunRef = React.useRef(0)
   // The confirmed Aadhaar, held while the PAN is still being waited for.
   const heldRef = React.useRef<AadhaarProfile | null>(null)
   const [isWaitingForPan, setIsWaitingForPan] = React.useState(false)
@@ -175,6 +177,7 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
     setPollAttempt(0)
     setIsConfirming(false)
     decisionRef.current = false
+    decisionRunRef.current += 1
     heldRef.current = null
     setIsWaitingForPan(false)
 
@@ -206,14 +209,19 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
   // instant the backend is still writing the record. A single read there loses the race
   // and fails a verification that worked — which is exactly what was happening.
   //
-  // `decisionRef` makes sure only one of these runs: the announcement and the window
-  // closing arrive together, and two overlapping checks would race each other instead.
+  // Only one of these runs at a time. The announcement and the window closing arrive
+  // together, and the announcement outranks the other: it replaces a check already
+  // running, rather than being dropped because the window happened to close first.
   const decide = React.useCallback(async (
     reason: string,
     timeoutMs: number,
     requireChange: boolean,
+    failIfMissing: boolean,
   ) => {
-    if (settledRef.current || decisionRef.current || heldRef.current) return
+    if (settledRef.current || heldRef.current) return
+    if (decisionRef.current && requireChange) return
+    const run = ++decisionRunRef.current
+    const isStale = () => settledRef.current || decisionRunRef.current !== run
     decisionRef.current = true
     setIsConfirming(true)
     trace(`step 6/7 — deciding the attempt, prompted by: ${reason}`, {
@@ -227,15 +235,23 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
     popupRef.current?.close()
 
     const profile = await confirmAadhaarAfterSuccess(
-      () => settledRef.current,
+      isStale,
       timeoutMs,
       checkOptions(requireChange),
     )
 
+    if (decisionRunRef.current !== run) return
     setIsConfirming(false)
     decisionRef.current = false
     if (settledRef.current || heldRef.current) return
 
+    if (!profile && !failIfMissing) {
+      // Not proof of failure: the backend may still be saving, or the customer may be
+      // finishing in the DigiLocker app. The background poll keeps looking meanwhile.
+      traceWait(`nothing on the profile yet after ${reason} — still polling`)
+      setPopupClosed(true)
+      return
+    }
     if (!profile) {
       traceStop(`nothing usable on the profile after ${reason} — failing the attempt`)
       settleRef.current("failed")
@@ -257,7 +273,7 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
       }
       // The requestId has already been matched against this attempt, so the record is
       // not required to have visibly moved — the announcement is the proof it did.
-      decide("the callback announced success", CONFIRM_TIMEOUT_MS, false)
+      decide("the callback announced success", CONFIRM_TIMEOUT_MS, false, true)
     },
     [decide],
   )
@@ -377,8 +393,11 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
   // The customer says they are done. Shorter window than an announced success: they are
   // sitting in front of the form waiting, and if the backend has written nothing by now
   // it is not about to.
+  //
+  // The record need not have changed: on a retry the backend may already hold this very
+  // number as verified, and demanding a change would fail it every time.
   const decideFromProfile = React.useCallback(() => {
-    decideRef.current("the customer said they had finished", MANUAL_CONFIRM_MS, true)
+    decideRef.current("the customer said they had finished", MANUAL_CONFIRM_MS, false, true)
   }, [])
 
   // Returning to this tab is the strongest hint that the customer has finished in the
@@ -411,26 +430,27 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
   // panel just offers to open it again.
   React.useEffect(() => {
     if (!session || !popup) return
+    setPopupClosed(false)
 
     const timer = window.setInterval(() => {
       if (!popup.closed) return
       window.clearInterval(timer)
       if (settledRef.current) return
 
-      // The consent window closing means the customer is done with DigiLocker one way or
-      // the other, so this decides the outcome rather than going back to waiting.
+      // The customer is probably done, so look hard for a while. Finding nothing does not
+      // fail the attempt; the panel offers to reopen DigiLocker and polling goes on.
       //
       // It must keep checking rather than read once: the callback page closes this window
       // ITSELF the moment it loads, which is the same instant the backend is still writing
       // the record. A single read here fails verifications that actually worked.
       trace('the consent window closed')
-      decideRef.current("the consent window closed", WINDOW_CLOSED_CONFIRM_MS, true)
+      decideRef.current("the consent window closed", WINDOW_CLOSED_CONFIRM_MS, true, false)
     }, 500)
 
     return () => window.clearInterval(timer)
   }, [session, popup])
 
-  const needsAction = popupClosed || !popup
+  const needsAction = (popupClosed || !popup) && !isConfirming && !isWaitingForPan
 
   return (
     <Dialog open={Boolean(session)} onOpenChange={(open) => { if (!open) onClose() }}>
@@ -442,12 +462,12 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-[17px] font-bold text-[#1c2b4f]">
             <ShieldCheck className="w-5 h-5 text-green-600" />
-            Verify your Aadhaar with DigiLocker
+            Verify your Aadhaar and PAN with DigiLocker
           </DialogTitle>
           <DialogDescription className="text-xs text-gray-500">
             {needsAction
-              ? `The DigiLocker ${surface} is not open. Open it to give consent for your Aadhaar.`
-              : `Sign in to DigiLocker in the ${surface} that just opened and give consent. It closes by itself and brings you back here once it is done.`}
+              ? `The DigiLocker ${surface} is not open. Open it and select both Aadhaar and PAN.`
+              : `Sign in to DigiLocker in the ${surface} that just opened and select both Aadhaar and PAN. It closes by itself and brings you back here once it is done.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -465,6 +485,14 @@ export function DigilockerModal({ session, popup, onClose, onComplete, onReopen,
               <p className="text-[11px] text-gray-500 text-center">
                 If nothing happens, allow pop-ups for this site and try again.
               </p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={decideFromProfile}
+                className="w-full h-11 rounded-xl text-sm font-bold"
+              >
+                I have completed verification
+              </Button>
             </>
           ) : (
             <>

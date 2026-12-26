@@ -62,8 +62,13 @@ import { FileUpload } from "@/components/ui/file-upload";
 import { toast } from "sonner";
 import { DigilockerModal } from "@/components/signup/DigilockerModal";
 import {
+  checkAadhaarOnProfile,
+  describeFailure,
+  describeMissingPan,
   fetchDigilockerSession,
+  fetchVerifiedPan,
   openConsentPopup,
+  readPan,
   steerPopupTo,
   traceStart,
   type DigilockerSession,
@@ -700,7 +705,6 @@ function DashboardContent() {
     { label: "Date of birth as per PAN", value: "Loading...", locked: true },
     { label: "Mobile number", value: "Loading...", locked: true },
     { label: "Gender", value: "Loading...", locked: true },
-    { label: "PAN", value: "Loading...", locked: true },
     { label: "Email ID", value: "Loading...", locked: true },
   ]);
 
@@ -746,6 +750,76 @@ function DashboardContent() {
   const digilockerPopupRef = React.useRef<Window | null>(null);
   const digilockerAadhaarRef = React.useRef<string>("");
 
+  // PAN, verified in the same DigiLocker consent. Typing it opens up only once the
+  // Aadhaar is verified or an attempt has been made, and DigiLocker gave no PAN.
+  const [userPan, setUserPan] = React.useState("");
+  const [isPanVerified, setIsPanVerified] = React.useState(false);
+  const [isVerifyingPan, setIsVerifyingPan] = React.useState(false);
+  const [digilockerTried, setDigilockerTried] = React.useState(false);
+  const [panIssue, setPanIssue] = React.useState<string | null>(null);
+  const isAadhaarVerified = aadhaarDigilockerStatus === "CONSENT_COMPLETED";
+  const canEnterPan = !isPanVerified && (isAadhaarVerified || digilockerTried);
+
+  const acceptPan = React.useCallback((pan: string) => {
+    setUserPan(pan.trim().toUpperCase());
+    setIsPanVerified(true);
+    setPanIssue(null);
+  }, []);
+
+  // With both verified only the bank statement is still required, as on page load.
+  React.useEffect(() => {
+    if (!isAadhaarVerified || !isPanVerified) return;
+    setIsProfileComplete(true);
+    setMissingDocs((docs) => docs.filter((type) => type === "BANK_STATEMENT"));
+  }, [isAadhaarVerified, isPanVerified]);
+
+  // The backend can save the PAN after we have said it is missing, so keep looking.
+  React.useEffect(() => {
+    if (!panIssue) return;
+    let stopped = false;
+    const check = async () => {
+      const found = await fetchVerifiedPan();
+      if (!stopped && found) acceptPan(found);
+    };
+    const timer = window.setInterval(check, 5000);
+    const giveUp = window.setTimeout(() => window.clearInterval(timer), 120_000);
+    window.addEventListener("focus", check);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.clearTimeout(giveUp);
+      window.removeEventListener("focus", check);
+    };
+  }, [panIssue, acceptPan]);
+
+  const handleVerifyPan = async () => {
+    const pan = userPan.trim().toUpperCase();
+    if (!/^[A-Z]{5}\d{4}[A-Z]$/.test(pan)) {
+      toast.error("Please enter a valid PAN number.");
+      return;
+    }
+    setIsVerifyingPan(true);
+    try {
+      const { apiClient } = await import("@/lib/api");
+      const response = await apiClient.verifyPan(pan);
+      if (
+        !response?.data ||
+        response.success === false ||
+        response.data.verified === false
+      ) {
+        throw new Error(
+          response?.message || "Failed to verify PAN. Please try again.",
+        );
+      }
+      acceptPan(pan);
+      toast.success("PAN verified.");
+    } catch (e: any) {
+      toast.error(e.message || "Failed to verify PAN. Please try again.");
+    } finally {
+      setIsVerifyingPan(false);
+    }
+  };
+
   const handleDigilockerSubmit = async () => {
     const digits = String(userAadhaar || "").replace(/\D/g, "");
 
@@ -762,6 +836,7 @@ function DashboardContent() {
     digilockerPopupRef.current = popup;
     setDigilockerPopup(popup);
     digilockerAadhaarRef.current = digits;
+    setPanIssue(null);
 
     setIsRequestingDigilocker(true);
     try {
@@ -827,12 +902,28 @@ function DashboardContent() {
     digilockerPopupRef.current = null;
     setDigilockerPopup(null);
     setDigilockerSession(null);
+    setDigilockerTried(true);
+
+    // A reported failure is checked against the backend's record first: it may have
+    // verified both documents even though this attempt lost track of it.
+    if (status !== "success" && digilockerAadhaarRef.current) {
+      const saved = await checkAadhaarOnProfile({
+        expectedAadhaar: digilockerAadhaarRef.current,
+      });
+      if (saved?.panNumber && saved.panVerified) {
+        status = "success";
+        profile = saved;
+      }
+    }
 
     if (status !== "success") {
-      setAadhaarDigilockerStatus("unverified");
-      toast.error(
-        reason || "DigiLocker verification failed. Please try again.",
-      );
+      // A retry made only for the PAN must not take away a verified Aadhaar.
+      const message =
+        isAadhaarVerified && !reason
+          ? describeMissingPan()
+          : describeFailure(reason);
+      if (isAadhaarVerified) setPanIssue(message);
+      toast.error(message);
       return;
     }
 
@@ -857,6 +948,12 @@ function DashboardContent() {
 
     setAadhaarDigilockerStatus("CONSENT_COMPLETED");
     toast.success("Aadhaar verified successfully through DigiLocker.");
+
+    if (profile?.panNumber && profile.panVerified) {
+      acceptPan(profile.panNumber);
+    } else if (!isPanVerified) {
+      setPanIssue(describeMissingPan(profile?.panReason));
+    }
   };
 
   React.useEffect(() => {
@@ -998,11 +1095,6 @@ function DashboardContent() {
             { label: "Mobile number", value: p.phone || "-", locked: true },
             { label: "Gender", value: p.gender || "-", locked: true },
             {
-              label: "PAN",
-              value: p.panVerification?.panNumber || "Not Verified",
-              locked: true,
-            },
-            {
               label: "Email ID",
               value: p.email || "-",
               locked: true,
@@ -1013,7 +1105,12 @@ function DashboardContent() {
           setUserAadhaar(profileAadhaarNum);
           const isConsentCompleted =
             p.digilockerStatus === "CONSENT_COMPLETED" ||
-            p.aadhaarVerification?.digilockerStatus === "CONSENT_COMPLETED";
+            p.aadhaarVerification?.digilockerStatus === "CONSENT_COMPLETED" ||
+            p.aadhaarVerification?.verified === true;
+
+          const pan = readPan(response);
+          setUserPan((pan.panNumber || "").toUpperCase());
+          setIsPanVerified(Boolean(pan.panNumber) && pan.panVerified);
 
           if (isConsentCompleted) {
             setAadhaarDigilockerStatus("CONSENT_COMPLETED");
@@ -1387,18 +1484,9 @@ function DashboardContent() {
                   Verified
                 </span>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleDigilockerSubmit}
-                  disabled={
-                    isRequestingDigilocker ||
-                    !userAadhaar ||
-                    userAadhaar.replace(/\D/g, "").length !== 12
-                  }
-                  className="text-xs font-bold text-green-700 hover:underline disabled:text-gray-400 disabled:no-underline cursor-pointer"
-                >
-                  {isRequestingDigilocker ? "Opening DigiLocker..." : "Verify"}
-                </button>
+                <span className="text-xs font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200">
+                  Not verified
+                </span>
               )}
             </div>
             <div className="relative group">
@@ -1439,6 +1527,101 @@ function DashboardContent() {
                 </p>
               )}
           </div>
+
+          {/* PAN — filled by DigiLocker, with a manual check when DigiLocker has none */}
+          <div className="space-y-2.5">
+            <div className="flex justify-between items-center px-1">
+              <label
+                htmlFor="dashboard-pan"
+                className="text-[15px] font-medium text-[#111827] block"
+              >
+                PAN Number
+              </label>
+              {isPanVerified ? (
+                <span className="flex items-center text-xs font-bold text-green-600 bg-green-50 px-2.5 py-1 rounded-full border border-green-200">
+                  <ShieldCheck className="w-4 h-4 mr-1 shrink-0 text-green-600" />
+                  Verified
+                </span>
+              ) : canEnterPan ? (
+                <button
+                  type="button"
+                  onClick={handleVerifyPan}
+                  disabled={isVerifyingPan || userPan.length !== 10}
+                  className="text-xs font-bold text-green-700 hover:underline disabled:text-gray-400 disabled:no-underline cursor-pointer"
+                >
+                  {isVerifyingPan ? "Verifying..." : "Verify PAN"}
+                </button>
+              ) : (
+                <span className="text-xs font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200">
+                  Not verified
+                </span>
+              )}
+            </div>
+            <div className="relative group">
+              <input
+                id="dashboard-pan"
+                type="text"
+                value={userPan}
+                onChange={(e) =>
+                  setUserPan(
+                    e.target.value
+                      .replace(/[^A-Za-z0-9]/g, "")
+                      .slice(0, 10)
+                      .toUpperCase(),
+                  )
+                }
+                placeholder={
+                  canEnterPan ? "Enter 10-character PAN" : "Filled by DigiLocker"
+                }
+                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${
+                  canEnterPan
+                    ? "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                    : "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
+                }`}
+                readOnly={!canEnterPan || isVerifyingPan}
+              />
+              <div className="absolute right-5 top-1/2 -translate-y-1/2 text-gray-400">
+                {canEnterPan ? <CreditCard size={18} /> : <Lock size={18} />}
+              </div>
+            </div>
+            {panIssue && !isPanVerified && (
+              <p
+                role="alert"
+                className="text-red-600 text-xs mt-1 px-1 font-medium"
+              >
+                {panIssue}
+              </p>
+            )}
+          </div>
+
+          {/* One DigiLocker consent covers whichever of the two is still unverified */}
+          {(!isAadhaarVerified || !isPanVerified) && (
+            <div className="md:col-span-2 space-y-2">
+              <button
+                type="button"
+                onClick={handleDigilockerSubmit}
+                disabled={
+                  isRequestingDigilocker ||
+                  userAadhaar.replace(/\D/g, "").length !== 12
+                }
+                className="w-full md:w-auto inline-flex items-center justify-center gap-2 h-12 px-8 rounded-xl bg-[#1c2b4f] hover:bg-[#16223f] text-white text-[15px] font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                {isRequestingDigilocker
+                  ? "Opening DigiLocker..."
+                  : isAadhaarVerified
+                    ? "Verify PAN with DigiLocker"
+                    : isPanVerified
+                      ? "Verify Aadhaar with DigiLocker"
+                      : "Verify Aadhaar & PAN with DigiLocker"}
+              </button>
+              <p className="text-gray-500 text-xs px-1 font-medium">
+                {userAadhaar.replace(/\D/g, "").length === 12
+                  ? "Select both Aadhaar and PAN on the DigiLocker consent screen."
+                  : "Enter your 12-digit Aadhaar number to continue."}
+              </p>
+            </div>
+          )}
 
           {/* Professional Email (Official) Field with Verification System */}
           <div className="space-y-2.5">
@@ -2219,6 +2402,7 @@ function DashboardContent() {
           onClose={handleDigilockerCancel}
           onComplete={handleDigilockerComplete}
           onReopen={handleDigilockerReopen}
+          waitForPan={!isPanVerified}
         />
       )}
     </div>

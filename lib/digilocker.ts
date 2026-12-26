@@ -452,8 +452,8 @@ export const fetchVerifiedPan = async (): Promise<string | null> => {
 /** What to tell the customer when the Aadhaar came through and the PAN did not. */
 export const describeMissingPan = (panReason?: string | null): string =>
   panReason === 'PAN_NOT_LINKED'
-    ? 'DigiLocker did not share your PAN. It is either not linked to your DigiLocker account or was not selected on the consent screen. Select PAN and try again, or enter it below and verify it.'
-    : 'We have not received your PAN from DigiLocker yet. It will fill in by itself if it arrives. You can also enter it below and verify it.';
+    ? 'DigiLocker did not share your PAN. It is either not linked to your DigiLocker account or was not selected on the consent screen. Link your PAN in DigiLocker if needed, then try again and select both Aadhaar and PAN. You can also enter your PAN here and verify it.'
+    : 'We have not received your PAN from DigiLocker yet. It will fill in by itself if it arrives. You can also enter your PAN here and verify it.';
 
 /**
  * Has the record moved on since the attempt began?

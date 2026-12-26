@@ -47,11 +47,13 @@ import {
 } from "@/lib/utils";
 import { DigilockerModal } from "@/components/signup/DigilockerModal";
 import {
+  checkAadhaarOnProfile,
   describeFailure,
   describeMissingPan,
   fetchDigilockerSession,
   fetchVerifiedPan,
   openConsentPopup,
+  readAadhaarProfile,
   readPan,
   steerPopupTo,
   toIsoDate,
@@ -86,6 +88,8 @@ export function Step2PersonalDetails({
   const [panStatus, setPanStatus] = useState<"idle" | "verified">("idle");
   // Why DigiLocker gave no PAN, as shown under the PAN field; null when there is no issue.
   const [panIssue, setPanIssue] = useState<string | null>(null);
+  // An attempt ended without a result; keep looking, as the backend may still save one.
+  const [awaitingBackend, setAwaitingBackend] = useState(false);
   const [aadhaarStatus, setAadhaarStatus] = useState<
     "idle" | "checking" | "valid" | "invalid"
   >("idle");
@@ -189,12 +193,11 @@ export function Step2PersonalDetails({
             const currentPan = String(watch("panNumber") || "")
               .trim()
               .toUpperCase();
-            if (!currentPan && targetPan) {
+            // The verified PAN wins over whatever the form was holding.
+            if (targetPan) {
               setValue("panNumber", targetPan, { shouldValidate: true });
               setPanStatus("verified");
-            } else if (targetPan && currentPan === targetPan) {
-              setPanStatus("verified");
-            } else if (!targetPan && currentPan) {
+            } else if (currentPan) {
               verifiedPansRef.current.add(currentPan);
               setPanStatus("verified");
             }
@@ -226,6 +229,12 @@ export function Step2PersonalDetails({
               currentAadhaar === targetAadhaar)
           ) {
             verifiedAadhaarRef.current = resolvedAadhaar;
+            // The name, DOB and gender fields are read-only, so after a page reload this
+            // is the only thing that can fill them.
+            const saved = readAadhaarProfile(res, {
+              expectedAadhaar: resolvedAadhaar,
+            });
+            if (saved) fillFromDigilocker(saved);
             setAadhaarStatus("valid");
             setAadhaarError(null);
             setDigilockerStatus("verified");
@@ -253,7 +262,7 @@ export function Step2PersonalDetails({
 
   // The backend can save the PAN after we have already said it is missing. Keep looking
   // for a while, and whenever the customer returns to this tab, so the alert corrects
-  // itself instead of staying wrong. A PAN the customer typed is never overwritten.
+  // itself instead of staying wrong.
   React.useEffect(() => {
     if (!panIssue) return;
     let stopped = false;
@@ -262,11 +271,8 @@ export function Step2PersonalDetails({
       const found = (await fetchVerifiedPan())?.toUpperCase();
       if (stopped || !found) return;
       verifiedPansRef.current.add(found);
-      const current = String(watch("panNumber") || "")
-        .trim()
-        .toUpperCase();
-      if (!current) setValue("panNumber", found, { shouldValidate: true });
-      if (!current || current === found) setPanStatus("verified");
+      setValue("panNumber", found, { shouldValidate: true });
+      setPanStatus("verified");
       setPanIssue(null);
     };
 
@@ -279,7 +285,35 @@ export function Step2PersonalDetails({
       window.clearTimeout(giveUp);
       window.removeEventListener("focus", check);
     };
-  }, [panIssue, setValue, watch]);
+  }, [panIssue, setValue]);
+
+  // Same idea for a whole attempt that looked failed: the backend can finish verifying
+  // after the form has given up, which left customers on "Retry" with both documents
+  // already verified. Looks for a while, and whenever the customer returns to this tab.
+  const completeRef = React.useRef<(profile: AadhaarProfile) => void>(() => {});
+  React.useEffect(() => {
+    if (!awaitingBackend) return;
+    let stopped = false;
+
+    const check = async () => {
+      const expectedAadhaar = digilockerAadhaarRef.current;
+      if (!expectedAadhaar) return;
+      const found = await checkAadhaarOnProfile({ expectedAadhaar });
+      if (stopped || !found) return;
+      stopped = true;
+      completeRef.current(found);
+    };
+
+    const timer = window.setInterval(check, 5000);
+    const giveUp = window.setTimeout(() => window.clearInterval(timer), 120_000);
+    window.addEventListener("focus", check);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.clearTimeout(giveUp);
+      window.removeEventListener("focus", check);
+    };
+  }, [awaitingBackend]);
 
   React.useEffect(() => {
     const normalized = String(professionalEmail || "")
@@ -437,6 +471,18 @@ export function Step2PersonalDetails({
       return;
     }
 
+    // The PAN must be verified too, by DigiLocker or by the PAN Verify button.
+    if (
+      !verifiedPansRef.current.has(
+        String(data.panNumber || "")
+          .trim()
+          .toUpperCase(),
+      )
+    ) {
+      toast.error("Please verify your PAN before continuing.");
+      return;
+    }
+
     // Normalise to bare digits so the payload never carries spaces or dashes.
     data.aadhaarNumber = aadhaarDigits;
 
@@ -446,114 +492,70 @@ export function Step2PersonalDetails({
     setIsLoading(false);
   };
 
+  // The fallback for when DigiLocker did not hand the PAN over.
   const handleVerifyPan = async () => {
-    const pan = watch("panNumber");
-    const isValid = await trigger("panNumber");
-
-    if (!isValid || !pan || pan.length !== 10) return;
+    const pan = String(watch("panNumber") || "")
+      .trim()
+      .toUpperCase();
+    if (!(await trigger("panNumber")) || pan.length !== 10) return;
 
     setIsVerifyingPan(true);
-
     try {
-      // Hit the real backend API (imported from lib/api or via standard fetch)
       const { apiClient } = await import("@/lib/api");
-      // Send only the panNumber text. The new backend expects optional panImage.
       const response = await apiClient.verifyPan(pan);
-
-      if (response && response.data) {
-        const normalizedPan = pan.trim().toUpperCase();
-        verifiedPansRef.current.add(normalizedPan);
-        setPanStatus("verified");
-        // Surepass returns properties in snake_case like full_name, first_name, dob
-        const p = response.data;
-
-        let finalFirstName = "";
-        let finalLastName = "";
-
-        if (p.full_name) {
-          const parts = p.full_name.trim().split(" ");
-          if (parts.length === 1) {
-            finalFirstName = parts[0];
-            setValue("firstName", parts[0], { shouldValidate: true });
-          } else if (parts.length === 2) {
-            finalFirstName = parts[0];
-            finalLastName = parts[1];
-            setValue("firstName", parts[0], { shouldValidate: true });
-            setValue("lastName", parts[1], { shouldValidate: true });
-          } else if (parts.length > 2) {
-            finalFirstName = parts[0];
-            finalLastName = parts[parts.length - 1];
-            setValue("firstName", parts[0], { shouldValidate: true });
-            setValue("lastName", parts[parts.length - 1], {
-              shouldValidate: true,
-            });
-            setValue("middleName", parts.slice(1, -1).join(" "), {
-              shouldValidate: true,
-            });
-          }
-        } else {
-          // Fallback if surepass returned specific parts
-          if (p.first_name) {
-            finalFirstName = p.first_name;
-            setValue("firstName", p.first_name, { shouldValidate: true });
-          }
-          if (p.last_name) {
-            finalLastName = p.last_name;
-            setValue("lastName", p.last_name, { shouldValidate: true });
-          }
-          if (p.middle_name)
-            setValue("middleName", p.middle_name, { shouldValidate: true });
-        }
-
-        if (p.gender) {
-          const g = p.gender.toUpperCase();
-          setValue("gender", g === "M" || g === "MALE" ? "Male" : "Female", {
-            shouldValidate: true,
-          });
-        }
-
-        if (p.dob) {
-          // Assuming Surepass returns YYYY-MM-DD or DD/MM/YYYY. HTML5 date input strictly requires YYYY-MM-DD.
-          let finalDob = p.dob;
-          if (p.dob.includes("/")) {
-            const [d, m, y] = p.dob.split("/");
-            finalDob = `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
-          }
-          setValue("dateOfBirth", finalDob, { shouldValidate: true });
-        }
-
-        try {
-          const { submitLeadToKylas } = await import("@/lib/kylas");
-          await submitLeadToKylas(
-            {
-              firstName: finalFirstName,
-              lastName: finalLastName,
-              panNumber: pan,
-            },
-            phoneNumber,
-            {},
-            kylasLeadId,
-          );
-        } catch (kylasErr) {
-          console.error(
-            "Failed to push lead to Kylas after PAN verification",
-            kylasErr,
-          );
-        }
-      }
-    } catch (e: any) {
-      console.error("PAN Verification execution failed", e);
-      const errorMsg = e.message?.toLowerCase() || "";
-      if (
-        errorMsg.includes("already registered") ||
-        errorMsg.includes("another account")
-      ) {
-        toast.error(
-          "This PAN number is already registered with another account.",
+      const p = response?.data;
+      if (!p || response.success === false || p.verified === false) {
+        throw new Error(
+          response?.message || "Failed to verify PAN. Please try again.",
         );
-      } else {
-        toast.error(e.message || "Failed to verify PAN. Please try again.");
       }
+
+      verifiedPansRef.current.add(pan);
+      setPanStatus("verified");
+      setPanIssue(null);
+      toast.success("PAN verified.");
+
+      // Surepass sends either full_name or the separate parts.
+      const parts = String(p.full_name || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const firstName = parts[0] || p.first_name || "";
+      const lastName =
+        (parts.length > 1 ? parts[parts.length - 1] : p.last_name) || "";
+      const middleName = parts.slice(1, -1).join(" ") || p.middle_name || "";
+      if (firstName) {
+        setValue("firstName", firstName, { shouldValidate: true });
+        setValue("middleName", middleName, { shouldValidate: true });
+        if (lastName) setValue("lastName", lastName, { shouldValidate: true });
+      }
+
+      if (p.gender) {
+        const g = String(p.gender).toUpperCase();
+        setValue("gender", g === "M" || g === "MALE" ? "Male" : "Female", {
+          shouldValidate: true,
+        });
+      }
+
+      const dob = toIsoDate(p.dob);
+      if (dob) setValue("dateOfBirth", dob, { shouldValidate: true });
+
+      const { submitLeadToKylas } = await import("@/lib/kylas");
+      await submitLeadToKylas(
+        { firstName, lastName, panNumber: pan },
+        phoneNumber,
+        {},
+        kylasLeadId,
+      ).catch((err) =>
+        console.error("Failed to push lead to Kylas after PAN verification", err),
+      );
+    } catch (e: any) {
+      const msg = (e.message || "").toLowerCase();
+      toast.error(
+        msg.includes("already registered") || msg.includes("another account")
+          ? "This PAN number is already registered with another account."
+          : e.message || "Failed to verify PAN. Please try again.",
+      );
     } finally {
       setIsVerifyingPan(false);
     }
@@ -645,9 +647,21 @@ export function Step2PersonalDetails({
       `step 2/7 — consent window ${popup ? "opened" : "REFUSED by the browser"}`,
     );
 
+    const isRetry = digilockerStatus === "failed" || panIssue !== null;
     setPanIssue(null);
+    setAwaitingBackend(false);
     setIsRequestingDigilocker(true);
     try {
+      // On a retry the earlier attempt may have been saved by now. If both documents are
+      // already verified there is nothing left to ask DigiLocker for.
+      if (isRetry) {
+        const saved = await checkAadhaarOnProfile({ expectedAadhaar: digits });
+        if (saved?.panNumber && saved.panVerified) {
+          await handleDigilockerComplete("success", saved);
+          return;
+        }
+      }
+
       const { session, error } = await fetchDigilockerSession(digits);
       if (!session) {
         popup?.close();
@@ -713,6 +727,60 @@ export function Step2PersonalDetails({
     steerPopupTo(popup, digilockerSession.url);
   };
 
+  // Copies what DigiLocker returned into the form. Also used after a page reload.
+  const fillFromDigilocker = (profile: AadhaarProfile) => {
+    // The backend may write the Aadhaar number before the name, so the name is only
+    // filled when it actually came back.
+    if (profile.name) {
+      setValue("aadhaarName", profile.name, { shouldValidate: true });
+
+      // Only fill the applicant name if it is still blank — the mismatch check
+      // downstream exists to compare the two.
+      if (!String(watch("firstName") || "").trim()) {
+        const [first = "", ...rest] = profile.name.trim().split(/\s+/);
+        const last = rest.pop();
+        setValue("firstName", first, { shouldValidate: true });
+        if (rest.length) {
+          setValue("middleName", rest.join(" "), { shouldValidate: true });
+        }
+        if (last) setValue("lastName", last, { shouldValidate: true });
+      }
+    }
+
+    // DigiLocker sends DD/MM/YYYY, which `new Date` misreads as MM/DD/YYYY — see
+    // toIsoDate. The date of birth decides age eligibility, so it has to be the real one.
+    if (profile.dob && !String(watch("dateOfBirth") || "").trim()) {
+      const iso = toIsoDate(profile.dob);
+      if (iso) {
+        setValue("dateOfBirth", iso, { shouldValidate: true });
+      } else {
+        traceStop(
+          `could not read the date of birth "${profile.dob}" — leaving the field empty`,
+        );
+      }
+    }
+
+    // Always taken from the record: the field is read-only and defaults to Male, so
+    // filling it only when empty would file every woman as Male.
+    const recordGender = (profile.gender || "").trim().toUpperCase();
+    if (recordGender === "MALE" || recordGender === "M") {
+      setValue("gender", "Male", { shouldValidate: true });
+    } else if (recordGender === "FEMALE" || recordGender === "F") {
+      setValue("gender", "Female", { shouldValidate: true });
+    }
+
+    // Only a verified PAN is filled in, and it replaces whatever the field was holding.
+    const verifiedPan = profile.panVerified
+      ? (profile.panNumber || "").trim().toUpperCase()
+      : "";
+    if (verifiedPan) {
+      verifiedPansRef.current.add(verifiedPan);
+      setValue("panNumber", verifiedPan, { shouldValidate: true });
+      setPanStatus("verified");
+      setPanIssue(null);
+    }
+  };
+
   // The one place the Aadhaar validate endpoint is allowed to run.
   //
   // On a DigiLocker failure it is NOT called — the number never reaches the validate
@@ -728,6 +796,20 @@ export function Step2PersonalDetails({
     digilockerPopupRef.current = null;
     setDigilockerPopup(null);
     setDigilockerSession(null);
+
+    setAwaitingBackend(false);
+
+    // A reported failure is checked against the backend's record first: it may have
+    // verified both documents even though this attempt lost track of it.
+    if (status !== "success" && digilockerAadhaarRef.current) {
+      const saved = await checkAadhaarOnProfile({
+        expectedAadhaar: digilockerAadhaarRef.current,
+      });
+      if (saved?.panNumber && saved.panVerified) {
+        status = "success";
+        profile = saved;
+      }
+    }
 
     // A retry made only for the PAN must not take away an Aadhaar that is already verified.
     if (
@@ -750,6 +832,7 @@ export function Step2PersonalDetails({
       setAadhaarStatus("idle");
       setAadhaarError(null);
       verifiedAadhaarRef.current = null;
+      setAwaitingBackend(true);
       // The backend's own reason when it gave one — "DigiLocker is not responding right
       // now" tells the customer whether to retry now or later; the generic line does not.
       toast.error(describeFailure(reason));
@@ -767,66 +850,7 @@ export function Step2PersonalDetails({
         profile,
       );
 
-      // The backend may write the Aadhaar number before the name, so the name is only
-      // filled when it actually came back.
-      if (profile.name) {
-        setValue("aadhaarName", profile.name, { shouldValidate: true });
-
-        // Only fill the applicant name if it is still blank — a name already typed is the
-        // user's own entry and the mismatch check downstream exists to compare the two.
-        const [first = "", ...rest] = profile.name.trim().split(/\s+/);
-        if (!String(watch("firstName") || "").trim()) {
-          setValue("firstName", first, { shouldValidate: true });
-        }
-        if (rest.length && !String(watch("lastName") || "").trim()) {
-          setValue("lastName", rest[rest.length - 1], { shouldValidate: true });
-        }
-      }
-
-      // DigiLocker sends DD/MM/YYYY, which `new Date` misreads as MM/DD/YYYY — see
-      // toIsoDate. The date of birth decides age eligibility, so it has to be the real one.
-      if (profile.dob && !String(watch("dateOfBirth") || "").trim()) {
-        const iso = toIsoDate(profile.dob);
-        if (iso) {
-          setValue("dateOfBirth", iso, { shouldValidate: true });
-        } else {
-          traceStop(
-            `could not read the date of birth "${profile.dob}" — leaving the field empty`,
-          );
-        }
-      }
-
-      const gender = (profile.gender || "").toUpperCase();
-      if ((gender === "MALE" || gender === "FEMALE") && !watch("gender")) {
-        setValue("gender", gender === "MALE" ? "Male" : "Female", {
-          shouldValidate: true,
-        });
-      }
-
-      // DigiLocker can verify PAN from the same consent source; populate and mark
-      // PAN as verified when the backend returns it as verified along with Aadhaar.
-      const normalizedProfilePan = (profile.panNumber || "")
-        .trim()
-        .toUpperCase();
-      const currentPan = String(watch("panNumber") || "")
-        .trim()
-        .toUpperCase();
-      if (normalizedProfilePan && !currentPan) {
-        setValue("panNumber", normalizedProfilePan, { shouldValidate: true });
-      }
-      if (profile.panVerified) {
-        const verifiedPan = normalizedProfilePan || currentPan;
-        if (verifiedPan) {
-          verifiedPansRef.current.add(verifiedPan);
-          if (
-            !currentPan ||
-            !normalizedProfilePan ||
-            currentPan === normalizedProfilePan
-          ) {
-            setPanStatus("verified");
-          }
-        }
-      }
+      fillFromDigilocker(profile);
     }
 
     // The profile's own number wins — it is what DigiLocker actually consented to.
@@ -852,7 +876,10 @@ export function Step2PersonalDetails({
       trace("VERIFIED — the form is unlocked");
       setDigilockerStatus("verified");
       toast.success("Aadhaar verified through DigiLocker.");
-      if (!profile?.panNumber && !String(watch("panNumber") || "").trim()) {
+      const formPan = String(watch("panNumber") || "")
+        .trim()
+        .toUpperCase();
+      if (!verifiedPansRef.current.has(formPan)) {
         const message = describeMissingPan(profile?.panReason);
         setPanIssue(message);
         toast.error(message);
@@ -872,12 +899,19 @@ export function Step2PersonalDetails({
     );
   };
 
+  // The recovery effect above outlives renders, so it calls the current handler.
+  React.useEffect(() => {
+    completeRef.current = (profile) =>
+      handleDigilockerComplete("success", profile);
+  });
+
   const handleAadhaarChange = async (
     val: string,
     fieldOnChange: (v: string) => void,
   ) => {
     const digits = val.replace(/\D/g, "");
     fieldOnChange(digits);
+    setAwaitingBackend(false);
 
     // Reset status on edit
     if (digits.length < 12) {
@@ -903,6 +937,10 @@ export function Step2PersonalDetails({
   // validate result, which by design cannot exist yet.
   const hasTwelveAadhaarDigits =
     String(watch("aadhaarNumber") || "").replace(/\D/g, "").length === 12;
+
+  // DigiLocker fills the PAN. Typing it opens up only once DigiLocker has been tried and
+  // did not give one, so a PAN that is not linked there does not block the application.
+  const canEnterPan = panStatus !== "verified" && digilockerStatus !== "idle";
 
   return (
     <form
@@ -1139,7 +1177,7 @@ export function Step2PersonalDetails({
                       ? "Retry DigiLocker verification"
                       : digilockerStatus === "verified"
                         ? "Verify PAN with DigiLocker"
-                        : "Verify Aadhaar with DigiLocker"}
+                        : "Verify Aadhaar & PAN with DigiLocker"}
                   </span>
                 )}
               </Button>
@@ -1197,8 +1235,11 @@ export function Step2PersonalDetails({
                     value={field.value}
                     inputMode="text"
                     pattern="^[A-Za-z0-9]*$"
+                    readOnly={!canEnterPan || isVerifyingPan}
                     onChange={(value) => {
-                      field.onChange(value.toUpperCase());
+                      if (canEnterPan && !isVerifyingPan) {
+                        field.onChange(value.toUpperCase());
+                      }
                     }}
                     containerClassName="justify-between w-full gap-2 md:gap-4"
                   >
@@ -1244,7 +1285,14 @@ export function Step2PersonalDetails({
                 PAN verified successfully!
               </div>
             )}
-            {panIssue && panStatus !== "verified" && !panNumber && (
+            {panStatus !== "verified" && !panIssue && (
+              <p className={cn("text-gray-500", "text-xs", "mt-2")}>
+                {canEnterPan
+                  ? "PAN not received from DigiLocker? Enter it here and verify it."
+                  : "Your PAN fills in automatically once DigiLocker verifies it."}
+              </p>
+            )}
+            {panIssue && panStatus !== "verified" && (
               <p role="alert" className={cn("text-red-600", "text-sm", "mt-2")}>
                 {panIssue}
               </p>
@@ -1255,74 +1303,29 @@ export function Step2PersonalDetails({
               </p>
             )}
           </div>
-          {panStatus === "verified" ? (
-            <div
-              className={cn(
-                "flex",
-                "items-center",
-                "justify-center",
-                "gap-1.5",
-                "h-10",
-                "sm:h-11",
-                "rounded-md",
-                "border",
-                "border-green-200",
-                "bg-green-50",
-                "text-green-700",
-                "font-bold",
-                "text-sm",
-                "px-4",
-                "sm:px-6",
-                "whitespace-nowrap",
-                "min-w-[100px]",
-                "w-full",
-                "sm:w-auto",
-              )}
-            >
-              <ShieldCheck className={cn("w-4", "h-4", "text-green-600")} />
-              Verified
-            </div>
-          ) : (
+          {canEnterPan && (
             <Button
               type="button"
               variant="outline"
               className={cn(
                 "h-10",
-                "sm:h-11",
+                "sm:h-12",
+                "lg:h-14",
                 "border-green-600",
                 "text-green-700",
                 "hover:bg-green-50",
                 "font-bold",
-                "px-4",
-                "sm:px-6",
+                "px-6",
                 "shadow-sm",
-                "whitespace-nowrap",
-                "min-w-[100px]",
                 "w-full",
                 "sm:w-auto",
               )}
               onClick={handleVerifyPan}
-              disabled={isVerifyingPan}
+              disabled={
+                isVerifyingPan || String(panNumber || "").length !== 10
+              }
             >
-              {isVerifyingPan ? (
-                <div className={cn("flex", "items-center")}>
-                  <div
-                    className={cn(
-                      "w-4",
-                      "h-4",
-                      "border-2",
-                      "border-green-700",
-                      "border-t-transparent",
-                      "rounded-full",
-                      "animate-spin",
-                      "mr-2",
-                    )}
-                  ></div>
-                  ...
-                </div>
-              ) : (
-                "Verify"
-              )}
+              {isVerifyingPan ? "Verifying..." : "Verify PAN"}
             </Button>
           )}
         </div>
@@ -2315,7 +2318,8 @@ export function Step2PersonalDetails({
             !isValid ||
             isAgeBlocked ||
             digilockerStatus !== "verified" ||
-            aadhaarStatus !== "valid"
+            aadhaarStatus !== "valid" ||
+            panStatus !== "verified"
           }
         >
           {isLoading ? "Submitting..." : "Review & Submit Application"}
