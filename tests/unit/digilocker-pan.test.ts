@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { apiClient } from '../../lib/api';
-import { readAadhaarProfile, readAadhaarSnapshot, readPan, waitForPanDetails } from '../../lib/digilocker';
+import { describeMissingPan, readAadhaarProfile, readAadhaarSnapshot, readPan, waitForPanDetails } from '../../lib/digilocker';
 
 // These share one stubbed apiClient, so they must not overlap.
 test.describe.configure({ mode: 'serial' });
@@ -96,4 +96,25 @@ test('retry: the old refusal is not reported, and the PAN is picked up when it l
   stubProfile([...Array(4).fill(withDigilocker(REFUSED)), withDigilocker(SAVED)]);
   const details = await waitForPanDetails(first, () => false, { baseline });
   expect(details).toMatchObject({ panNumber: PAN, panVerified: true });
+});
+
+const TAKEN_MESSAGE = 'This PAN is already registered with another account.';
+const TAKEN = {
+  saved: false, reason: 'PAN_ALREADY_REGISTERED', message: TAKEN_MESSAGE, verified: false, panNumber: PAN,
+};
+
+test('PAN already registered: read from panDigilocker or data.pan, with its message', () => {
+  const expected = {
+    panNumber: PAN, panVerified: false, panReason: 'PAN_ALREADY_REGISTERED', panMessage: TAKEN_MESSAGE,
+  };
+  expect(readPan(withDigilocker(TAKEN))).toEqual(expected);
+  expect(readPan({ data: { ...profileWith(), pan: TAKEN } })).toEqual(expected);
+});
+
+test('PAN already registered: reported again on a retry that gets the same answer', () => {
+  const baseline = readAadhaarSnapshot(withDigilocker(TAKEN));
+  const details = readAadhaarProfile(withDigilocker(TAKEN), { baseline })!;
+  expect(details.panVerified).toBeUndefined();
+  expect(describeMissingPan(details.panReason, details.panMessage)).toBe(TAKEN_MESSAGE);
+  expect(describeMissingPan('PAN_ALREADY_REGISTERED')).toMatch(/already registered/);
 });

@@ -313,6 +313,8 @@ export interface AadhaarProfile {
   // Set only when the reason is new since the attempt began. The backend keeps the last
   // attempt's reason on the profile, and repeating that one could be a false alarm.
   panReason?: string;
+  // The backend's own sentence for that reason, when it sent one.
+  panMessage?: string;
 }
 
 /**
@@ -403,7 +405,12 @@ export interface PanDetails {
   panVerified: boolean;
   /** Why DigiLocker gave no PAN, e.g. PAN_NOT_LINKED. Null once a PAN is verified. */
   panReason: string | null;
+  /** The backend's own sentence for that reason, when it sent one. */
+  panMessage?: string;
 }
+
+/** The PAN DigiLocker returned already belongs to another customer's account. */
+export const PAN_ALREADY_REGISTERED = 'PAN_ALREADY_REGISTERED';
 
 const isTrue = (value: unknown): boolean => String(value).toLowerCase() === 'true';
 
@@ -419,6 +426,7 @@ export const readPan = (res: unknown): PanDetails => {
   const root = asRecord(res);
   const digilocker = [profile, verification, asRecord(root.data), root]
     .map((source) => asRecord(source.panDigilocker))
+    .concat(asRecord(asRecord(root.data).pan), asRecord(root.pan))
     .find((record) => Object.keys(record).length > 0) ?? {};
   const record = asRecord(profile.panVerification);
 
@@ -436,7 +444,13 @@ export const readPan = (res: unknown): PanDetails => {
     sources.find((pan) => pan.panNumber) ??
     sources[0];
 
-  return { ...best, panReason: best.panVerified ? null : asNonEmptyString(digilocker.reason) };
+  if (best.panVerified) return { ...best, panReason: null };
+  const panMessage = cleanFailureReason(digilocker.message);
+  return {
+    ...best,
+    panReason: asNonEmptyString(digilocker.reason),
+    ...(panMessage ? { panMessage } : {}),
+  };
 };
 
 /** One profile read for a verified PAN. Null when there is none yet, or the read failed. */
@@ -450,10 +464,19 @@ export const fetchVerifiedPan = async (): Promise<string | null> => {
 };
 
 /** What to tell the customer when the Aadhaar came through and the PAN did not. */
-export const describeMissingPan = (panReason?: string | null): string =>
-  panReason === 'PAN_NOT_LINKED'
-    ? 'DigiLocker did not share your PAN. It is either not linked to your DigiLocker account or was not selected on the consent screen. Link your PAN in DigiLocker if needed, then try again and select both Aadhaar and PAN. You can also enter your PAN here and verify it.'
-    : 'We have not received your PAN from DigiLocker yet. It will fill in by itself if it arrives. You can also enter your PAN here and verify it.';
+export const describeMissingPan = (
+  panReason?: string | null,
+  panMessage?: string | null,
+): string => {
+  if (panReason === PAN_ALREADY_REGISTERED) {
+    return panMessage || 'This PAN number is already registered with another account.';
+  }
+  if (panReason === 'PAN_NOT_LINKED') {
+    return 'DigiLocker did not share your PAN. It is either not linked to your DigiLocker account or was not selected on the consent screen. Link your PAN in DigiLocker if needed, then try again and select both Aadhaar and PAN. You can also enter your PAN here and verify it.';
+  }
+  if (panReason && panMessage) return panMessage;
+  return 'We have not received your PAN from DigiLocker yet. It will fill in by itself if it arrives. You can also enter your PAN here and verify it.';
+};
 
 /**
  * Has the record moved on since the attempt began?
@@ -551,8 +574,15 @@ export const readAadhaarProfile = (
     gender: asNonEmptyString(verification.gender) || asNonEmptyString(profile.gender) || undefined,
     ...(pan.panNumber ? { panNumber: pan.panNumber } : {}),
     ...(pan.panVerified ? { panVerified: true } : {}),
-    ...(pan.panReason && baseline && baseline.panReason !== pan.panReason
-      ? { panReason: pan.panReason }
+    // "Already registered" is a fact about the PAN, not about one attempt, so a retry that
+    // gets the same answer still reports it.
+    ...(pan.panReason &&
+    (pan.panReason === PAN_ALREADY_REGISTERED ||
+      (baseline && baseline.panReason !== pan.panReason))
+      ? {
+          panReason: pan.panReason,
+          ...(pan.panMessage ? { panMessage: pan.panMessage } : {}),
+        }
       : {}),
   };
 };

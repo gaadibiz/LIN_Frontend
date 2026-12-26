@@ -74,6 +74,7 @@ import {
   type DigilockerSession,
   type DigilockerStatus,
   type AadhaarProfile,
+  PAN_ALREADY_REGISTERED,
 } from "@/lib/digilocker";
 
 export const dynamic = "force-dynamic";
@@ -910,7 +911,11 @@ function DashboardContent() {
       const saved = await checkAadhaarOnProfile({
         expectedAadhaar: digilockerAadhaarRef.current,
       });
-      if (saved?.panNumber && saved.panVerified) {
+      if (
+        saved &&
+        ((saved.panNumber && saved.panVerified) ||
+          saved.panReason === PAN_ALREADY_REGISTERED)
+      ) {
         status = "success";
         profile = saved;
       }
@@ -952,7 +957,12 @@ function DashboardContent() {
     if (profile?.panNumber && profile.panVerified) {
       acceptPan(profile.panNumber);
     } else if (!isPanVerified) {
-      setPanIssue(describeMissingPan(profile?.panReason));
+      const message = describeMissingPan(
+        profile?.panReason,
+        profile?.panMessage,
+      );
+      setPanIssue(message);
+      toast.error(message);
     }
   };
 
@@ -1111,6 +1121,9 @@ function DashboardContent() {
           const pan = readPan(response);
           setUserPan((pan.panNumber || "").toUpperCase());
           setIsPanVerified(Boolean(pan.panNumber) && pan.panVerified);
+          if (pan.panReason === PAN_ALREADY_REGISTERED) {
+            setPanIssue(describeMissingPan(pan.panReason, pan.panMessage));
+          }
 
           if (isConsentCompleted) {
             setAadhaarDigilockerStatus("CONSENT_COMPLETED");

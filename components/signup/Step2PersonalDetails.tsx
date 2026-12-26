@@ -63,6 +63,7 @@ import {
   type AadhaarProfile,
   type DigilockerSession,
   type DigilockerStatus,
+  PAN_ALREADY_REGISTERED,
 } from "@/lib/digilocker";
 import { cn } from "../../lib/utils";
 
@@ -185,6 +186,10 @@ export function Step2PersonalDetails({
         const pan = readPan(res);
         const targetPan = (pan.panNumber || "").toUpperCase();
         const isPanVerifiedOnProfile = pan.panVerified;
+        // Still true after a page reload, so the customer keeps seeing why.
+        if (isMounted && pan.panReason === PAN_ALREADY_REGISTERED) {
+          setPanIssue(describeMissingPan(pan.panReason, pan.panMessage));
+        }
         if (isPanVerifiedOnProfile) {
           if (targetPan) {
             verifiedPansRef.current.add(targetPan);
@@ -805,7 +810,11 @@ export function Step2PersonalDetails({
       const saved = await checkAadhaarOnProfile({
         expectedAadhaar: digilockerAadhaarRef.current,
       });
-      if (saved?.panNumber && saved.panVerified) {
+      if (
+        saved &&
+        ((saved.panNumber && saved.panVerified) ||
+          saved.panReason === PAN_ALREADY_REGISTERED)
+      ) {
         status = "success";
         profile = saved;
       }
@@ -880,7 +889,7 @@ export function Step2PersonalDetails({
         .trim()
         .toUpperCase();
       if (!verifiedPansRef.current.has(formPan)) {
-        const message = describeMissingPan(profile?.panReason);
+        const message = describeMissingPan(profile?.panReason, profile?.panMessage);
         setPanIssue(message);
         toast.error(message);
       }
