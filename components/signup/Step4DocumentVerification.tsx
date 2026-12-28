@@ -11,9 +11,8 @@ import {
   documentVerificationSchemaOptionalPayslip,
   type DocumentVerificationForm,
 } from "@/lib/signup-schemas";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
 
 interface Step4Props {
   onSubmit: (data: DocumentVerificationForm) => void;
@@ -22,9 +21,8 @@ interface Step4Props {
   isPayslipOptional?: boolean;
   isLoading?: boolean;
   submitText?: string;
-  digilockerStatus?: string | null;
-  onVerifyDigilocker?: () => void;
-  isRequestingDigilocker?: boolean;
+  /** Aadhaar and PAN fields still to be verified. While given, the form cannot be submitted. */
+  kycFields?: React.ReactNode;
 }
 
 export function Step4DocumentVerification({
@@ -34,9 +32,7 @@ export function Step4DocumentVerification({
   isPayslipOptional = false,
   isLoading = false,
   submitText = "Submit Application",
-  digilockerStatus,
-  onVerifyDigilocker,
-  isRequestingDigilocker = false,
+  kycFields,
 }: Step4Props) {
   const schema = isPayslipOptional
     ? documentVerificationSchemaOptionalPayslip
@@ -56,13 +52,8 @@ export function Step4DocumentVerification({
   const [consentChecked, setConsentChecked] = React.useState(false);
 
   const handleFormSubmit = (data: DocumentVerificationForm) => {
-    if (
-      onVerifyDigilocker &&
-      digilockerStatus !== "CONSENT_COMPLETED"
-    ) {
-      toast.error(
-        "Please complete your Aadhaar verification with DigiLocker first.",
-      );
+    if (kycFields) {
+      toast.error("Please verify your Aadhaar and PAN first.");
       return;
     }
     setFormData(data);
@@ -198,74 +189,17 @@ export function Step4DocumentVerification({
           </div>
         </div>
 
-        {onVerifyDigilocker && digilockerStatus !== "CONSENT_COMPLETED" && (
-          <div className="mt-3">
-            <Button
-              type="button"
-              onClick={onVerifyDigilocker}
-              disabled={isRequestingDigilocker}
-              className={cn(
-                "w-full",
-                "h-12",
-                "rounded-xl",
-                "bg-[#1c2b4f]",
-                "hover:bg-[#16223f]",
-                "text-white",
-                "text-base",
-                "font-bold",
-                "shadow-sm",
-                "transition-all",
-                "disabled:opacity-50",
-              )}
-            >
-              {isRequestingDigilocker ? (
-                <span
-                  className={cn(
-                    "flex",
-                    "items-center",
-                    "justify-center",
-                    "gap-2",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "w-4",
-                      "h-4",
-                      "border-2",
-                      "border-white/70",
-                      "border-t-transparent",
-                      "rounded-full",
-                      "animate-spin",
-                    )}
-                  />
-                  Opening DigiLocker...
-                </span>
-              ) : (
-                <span
-                  className={cn(
-                    "flex",
-                    "items-center",
-                    "justify-center",
-                    "gap-2",
-                  )}
-                >
-                  <ShieldCheck className={cn("w-4", "h-4")} />
-                  {digilockerStatus === "failed"
-                    ? "Retry DigiLocker verification"
-                    : "Verify Aadhaar with DigiLocker"}
-                </span>
-              )}
-            </Button>
-            <p
-              className={cn(
-                "text-[11px]",
-                "text-gray-500",
-                "mt-2",
-                "text-center",
-              )}
-            >
-              Submit to open DigiLocker and give consent for your Aadhaar.
+        {kycFields && (
+          <div className="pt-4">
+            <h2 className="text-[17px] font-bold text-[#1c2b4f]">
+              Verify Aadhaar & PAN
+            </h2>
+            <p className="mb-4 text-xs text-gray-500 font-medium">
+              Both must be verified before you can submit.
             </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-6">
+              {kycFields}
+            </div>
           </div>
         )}
 
@@ -310,8 +244,7 @@ export function Step4DocumentVerification({
             !isValid ||
             !consentChecked ||
             isLoading ||
-            (Boolean(onVerifyDigilocker) &&
-              digilockerStatus !== "CONSENT_COMPLETED")
+            Boolean(kycFields)
           }
         >
           {isLoading ? (

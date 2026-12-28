@@ -497,11 +497,12 @@ class ApiClient {
   // `redirectUrl` is where the backend should send the browser once it knows the
   // outcome — our own callback page. Sent only when we have one (never on the server),
   // so a backend that ignores the field still sees the body it expects.
-  async requestDigilocker(aadhaarNumber: string, redirectUrl?: string, panNumber?: string): Promise<ApiResponse> {
+  // Only the numbers still to be verified are passed; an already verified one is left out.
+  async requestDigilocker(aadhaarNumber?: string, redirectUrl?: string, panNumber?: string): Promise<ApiResponse> {
     return this.request<ApiResponse>('/api/auth/aadhaar/request-digilocker', {
       method: 'POST',
       body: JSON.stringify({
-        aadhaarNumber,
+        ...(aadhaarNumber ? { aadhaarNumber } : {}),
         ...(panNumber ? { panNumber } : {}),
         ...(redirectUrl ? { redirectUrl } : {}),
       }),

@@ -198,16 +198,26 @@ const readErrorMessage = (res: unknown): string | null => {
 /**
  * Asks the backend to open a DigiLocker session for this Aadhaar number, and PAN when given.
  *
+ * A number marked as already verified is not sent. The session still carries the Aadhaar
+ * number, because that is how the attempt is matched to the customer's profile.
+ *
  * Never throws — the caller shows the returned `error` (or its own fallback) rather than
  * breaking the form.
  */
 export const fetchDigilockerSession = async (
   rawAadhaar: unknown,
   panNumber?: string,
+  verified: { aadhaar?: boolean; pan?: boolean } = {},
 ): Promise<DigilockerSessionResult> => {
   const cleanAadhaar = String(rawAadhaar ?? '').replace(/\D/g, '');
   if (cleanAadhaar.length !== 12) {
     return { session: null, error: 'Please enter a valid 12-digit Aadhaar number.' };
+  }
+
+  const aadhaarToVerify = verified.aadhaar ? undefined : cleanAadhaar;
+  const panToVerify = verified.pan ? undefined : panNumber;
+  if (!aadhaarToVerify && !panToVerify) {
+    return { session: null, error: 'Your Aadhaar and PAN are already verified.' };
   }
 
   try {
@@ -216,12 +226,12 @@ export const fetchDigilockerSession = async (
     // one on screen — it only ever reaches this browser's own console.
     trace('step 3/7 — asking the backend for a consent url', {
       endpoint: `${config.apiUrl}/api/auth/aadhaar/request-digilocker`,
-      aadhaarNumber: cleanAadhaar,
-      panNumber,
+      aadhaarNumber: aadhaarToVerify,
+      panNumber: panToVerify,
       redirectUrl: buildCallbackUrl(),
     });
 
-    const res = await apiClient.requestDigilocker(cleanAadhaar, buildCallbackUrl(), panNumber);
+    const res = await apiClient.requestDigilocker(aadhaarToVerify, buildCallbackUrl(), panToVerify);
     trace('backend answered', res);
 
     // A 200 that says `status: "error"` is a refusal with a reason — surface it as-is.
@@ -417,11 +427,44 @@ export const PAN_ALREADY_REGISTERED = 'PAN_ALREADY_REGISTERED';
 const isTrue = (value: unknown): boolean => String(value).toLowerCase() === 'true';
 
 /**
+ * Is this document verified?
+ *
+ * The verification record (`panVerification` / `aadhaarVerification`) decides whenever it
+ * gives an answer. DigiLocker's own record only counts while there is no such answer yet,
+ * and only when it does not contradict itself: it has been seen sending verified: true
+ * together with saved: false and a failure reason.
+ */
+const isDocumentVerified = (
+  record: Record<string, unknown>,
+  digilocker: Record<string, unknown>,
+): boolean => {
+  if (record.verified !== undefined && record.verified !== null) return isTrue(record.verified);
+  return (
+    isTrue(digilocker.verified) &&
+    digilocker.saved !== false &&
+    !asNonEmptyString(digilocker.reason)
+  );
+};
+
+// "NOT LINKED", "NOT_LINKED" and "PAN_NOT_LINKED" are the same answer.
+const readPanReason = (raw: unknown): string | null => {
+  const reason = asNonEmptyString(raw)?.trim();
+  if (!reason) return null;
+  const code = reason.toUpperCase().replace(/[\s-]+/g, '_');
+  if (code === 'NOT_LINKED') return 'PAN_NOT_LINKED';
+  return code === 'PAN_NOT_LINKED' || code === PAN_ALREADY_REGISTERED ? code : reason;
+};
+
+// A backend code or phrase as a sentence fragment: "NAME_MISMATCH" -> "name mismatch".
+const readableReason = (raw: unknown): string | null =>
+  cleanFailureReason(raw)?.replace(/_/g, ' ').toLowerCase() ?? null;
+
+/**
  * The PAN half of the consent, from a complete-profile response.
  *
- * `panDigilocker` is the backend's answer about DigiLocker itself; `panVerification` is
- * the customer's PAN record, however it was verified. A verified PAN in either one wins,
- * so a leftover PAN_NOT_LINKED can never hide a PAN that is actually there.
+ * `panVerification` is the customer's PAN record, however it was verified, and decides
+ * whether the PAN is verified. `panDigilocker` explains why it is not. See
+ * isDocumentVerified.
  */
 export const readPan = (res: unknown): PanDetails => {
   const { profile, verification } = locateVerification(res);
@@ -432,26 +475,68 @@ export const readPan = (res: unknown): PanDetails => {
     .find((record) => Object.keys(record).length > 0) ?? {};
   const record = asRecord(profile.panVerification);
 
-  const sources = [
-    { panNumber: asNonEmptyString(digilocker.panNumber), panVerified: isTrue(digilocker.verified) },
-    { panNumber: asNonEmptyString(record.panNumber), panVerified: isTrue(record.verified) },
-    {
-      panNumber: asNonEmptyString(verification.panNumber),
-      panVerified: isTrue(verification.panVerified),
-    },
-  ];
-  const best =
-    sources.find((pan) => pan.panNumber && pan.panVerified) ??
-    sources.find((pan) => pan.panVerified) ??
-    sources.find((pan) => pan.panNumber) ??
-    sources[0];
+  const best = {
+    panNumber:
+      asNonEmptyString(record.panNumber) ||
+      asNonEmptyString(digilocker.panNumber) ||
+      asNonEmptyString(verification.panNumber),
+    panVerified:
+      isDocumentVerified(record, digilocker) ||
+      // Older responses carried the PAN on the Aadhaar record, with no record of its own.
+      (Object.keys(record).length === 0 && isTrue(verification.panVerified)),
+  };
 
   if (best.panVerified) return { ...best, panReason: null };
   const panMessage = cleanFailureReason(digilocker.message);
   return {
     ...best,
-    panReason: asNonEmptyString(digilocker.reason),
+    panReason: readPanReason(digilocker.reason),
     ...(panMessage ? { panMessage } : {}),
+  };
+};
+
+export interface DocumentStatus {
+  verified: boolean;
+  /** Why it is not verified. Null when it is, or when there is nothing to explain yet. */
+  issue: string | null;
+}
+
+/** The Aadhaar's status on a complete-profile response, for showing to the customer. */
+export const readAadhaarStatus = (res: unknown): DocumentStatus => {
+  const { profile, verification } = locateVerification(res);
+  const digilocker = asRecord(profile.aadhaarDigilocker);
+  if (isDocumentVerified(verification, digilocker)) return { verified: true, issue: null };
+
+  const message = cleanFailureReason(digilocker.message);
+  const reason = readableReason(digilocker.reason);
+  const hasNumber = asNonEmptyString(verification.aadhaarNumber);
+  return {
+    verified: false,
+    issue:
+      message ||
+      (reason && `Aadhaar verification failed: ${reason}.`) ||
+      (hasNumber && 'Aadhaar is not verified.') ||
+      null,
+  };
+};
+
+/** The PAN's status on a complete-profile response, for showing to the customer. */
+export const readPanStatus = (res: unknown): DocumentStatus => {
+  const pan = readPan(res);
+  if (pan.panVerified && pan.panNumber) return { verified: true, issue: null };
+  if (pan.panReason || pan.panMessage) {
+    return {
+      verified: false,
+      issue: pan.panReason
+        ? describeMissingPan(pan.panReason, pan.panMessage)
+        : pan.panMessage ?? null,
+    };
+  }
+  return {
+    verified: false,
+    issue: pan.panNumber
+      ? 'PAN is not verified.'
+      : null,
   };
 };
 
@@ -474,10 +559,12 @@ export const describeMissingPan = (
     return panMessage || 'This PAN number is already registered with another account.';
   }
   if (panReason === 'PAN_NOT_LINKED') {
-    return 'DigiLocker did not share your PAN. It is either not linked to your DigiLocker account or was not selected on the consent screen. Link your PAN in DigiLocker if needed, then try again and select both Aadhaar and PAN. You can also enter your PAN here and verify it.';
+    return 'PAN is not linked to your DigiLocker.';
   }
   if (panReason && panMessage) return panMessage;
-  return 'We have not received your PAN from DigiLocker yet. It will fill in by itself if it arrives. You can also enter your PAN here and verify it.';
+  const reason = readableReason(panReason);
+  if (reason) return `PAN verification failed: ${reason}.`;
+  return 'PAN not received from DigiLocker.';
 };
 
 /**
@@ -593,16 +680,10 @@ export const readAadhaarProfile = (
  * Are both the Aadhaar and the PAN on this complete-profile response verified?
  *
  * A number being present proves nothing: the backend saves both, unverified, as soon as
- * DigiLocker is requested. The Aadhaar rule matches the one the personal-details form uses.
+ * DigiLocker is requested. Finishing the consent screen proves nothing either.
  */
-export const isKycVerified = (res: unknown): boolean => {
-  const { profile, verification } = locateVerification(res);
-  const aadhaarVerified =
-    readAadhaarProfile(res) !== null ||
-    (Boolean(asNonEmptyString(verification.aadhaarNumber)) &&
-      String(profile.digilockerStatus ?? '').toUpperCase() === 'CONSENT_COMPLETED');
-  return aadhaarVerified && readPan(res).panVerified;
-};
+export const isKycVerified = (res: unknown): boolean =>
+  readAadhaarStatus(res).verified && readPanStatus(res).verified;
 
 /**
  * DigiLocker's date of birth, as the form's YYYY-MM-DD.
