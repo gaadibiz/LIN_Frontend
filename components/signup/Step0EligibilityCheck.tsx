@@ -5,6 +5,7 @@ import React from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button";
+import { CITY_OPTIONS } from "@/lib/cities";
 import { Input } from "@/components/ui/input";
 import {
   eligibilitySchema,
@@ -398,22 +399,11 @@ export function Step0EligibilityCheck({
             <option value="" disabled>
               Select City
             </option>
-            <option value="Mumbai">Mumbai</option>
-            <option value="Delhi">Delhi</option>
-            <option value="Bangalore">Bangalore</option>
-            <option value="Hyderabad">Hyderabad</option>
-            <option value="Ahmedabad">Ahmedabad</option>
-            <option value="Chennai">Chennai</option>
-            <option value="Kolkata">Kolkata</option>
-            <option value="Pune">Pune</option>
-            <option value="Chandigarh">Chandigarh</option>
-            <option value="Coimbatore">Coimbatore</option>
-            <option value="Lucknow">Lucknow</option>
-            <option value="Patna">Patna</option>
-            <option value="Bhubaneswar">Bhubaneswar</option>
-            <option value="Nagpur">Nagpur</option>
-            <option value="Indore">Indore</option>
-            <option value="Others">Others</option>
+            {CITY_OPTIONS.map((city) => (
+              <option key={city} value={city}>
+                {city}
+              </option>
+            ))}
           </select>
           {errors.city && (
             <p className="text-red-500 text-sm mt-1">{errors.city.message}</p>
