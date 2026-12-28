@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button";
+import { CITY_OPTIONS, toCityOption } from "@/lib/cities";
 import { Input } from "@/components/ui/input";
 import {
   MAX_DOCUMENT_SIZE_BYTES,
@@ -1926,18 +1927,36 @@ export function Step2PersonalDetails({
                 "text-[#1c2b4f]",
                 "mb-2",
               )}
+              htmlFor="current-city"
             >
               City
             </label>
-            <Input
-              {...register("city")}
-              className={cn(
-                "h-11",
-                "border-gray-300",
-                "shadow-sm",
-                "focus-visible:ring-blue-500",
-              )}
-              placeholder="Enter your city"
+            <Controller
+              name="city"
+              control={control}
+              render={({ field }) => {
+                const city = toCityOption(field.value);
+                // A saved city that is not on the list stays selectable, so it is not lost.
+                const options =
+                  !city || CITY_OPTIONS.includes(city)
+                    ? CITY_OPTIONS
+                    : [city, ...CITY_OPTIONS];
+                return (
+                  <select
+                    {...field}
+                    id="current-city"
+                    value={city}
+                    className="w-full h-11 px-3 shadow-sm border border-gray-300 rounded-md bg-white text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">Select City</option>
+                    {options.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                );
+              }}
             />
             {errors.city && (
               <p className={cn("text-red-500", "text-sm", "mt-1")}>
