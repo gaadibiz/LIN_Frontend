@@ -8,6 +8,7 @@ import { SignupFormData } from '@/lib/signup-schemas';
 import { submitLeadToKylas } from '@/lib/kylas';
 import { getClientIp } from '@/lib/getClientIP';
 import { assertCanApply, isApplicationBlockedError } from '@/lib/application-gate';
+import { hasNoApplications } from '@/lib/saved-profile';
 
 interface UseSignupReturn {
   currentStep: number;
@@ -244,8 +245,13 @@ export function useSignup(): UseSignupReturn {
             // inside the cooldown — is stopped here, before refilling the whole form.
             await assertCanApply();
 
-            // Smart routing: complete users go to login, incomplete users continue signup
-            if ((response as any).isProfileComplete) {
+            // Smart routing: complete users go to login, incomplete users continue signup.
+            // So do complete users who never filed an application — the dashboard would turn
+            // them away. If the profile cannot be read, they go to login as before.
+            if (
+              (response as any).isProfileComplete &&
+              !hasNoApplications(await apiClient.getCompleteProfile().catch(() => null))
+            ) {
               apiClient.clearToken();
               toast.error('Your profile is already complete. Please login to apply.');
               setTimeout(() => {

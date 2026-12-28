@@ -91,6 +91,21 @@ export function isRepayableApplication(
   return REPAYABLE_STATUSES.has(normaliseStatus(application.status));
 }
 
+// The loans Loan History offers a Finnaux sync for.
+const SYNCABLE_STATUSES = new Set([
+  "LIVE",
+  "COMPLETED",
+  "PARTIALLY_PAID",
+  "CLOSED",
+]);
+
+export function isSyncableApplication(
+  application: GateApplication | null | undefined,
+): boolean {
+  if (!application) return false;
+  return SYNCABLE_STATUSES.has(normaliseStatus(application.status));
+}
+
 // A loan that ran its full course and is finished. Reloan is offered on the strength of a
 // repaid loan, so "approved" and "disbursed" do not count: the money is still outstanding
 // and that case is not yet evidence of anything. An applicant with no finished loan is

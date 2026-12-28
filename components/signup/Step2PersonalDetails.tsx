@@ -54,7 +54,9 @@ import {
   fetchVerifiedPan,
   openConsentPopup,
   readAadhaarProfile,
+  readAadhaarStatus,
   readPan,
+  readPanStatus,
   steerPopupTo,
   toIsoDate,
   trace,
@@ -65,7 +67,36 @@ import {
   type DigilockerStatus,
   PAN_ALREADY_REGISTERED,
 } from "@/lib/digilocker";
+import {
+  readSavedDetails,
+  type SavedDetails,
+  type SavedDocument,
+} from "@/lib/saved-profile";
 import { cn } from "../../lib/utils";
+import { VerificationNote } from "@/components/VerificationNote";
+
+const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/i;
+
+// Tells the customer which copy is already on their account.
+function SavedDocumentNote({ document }: { document?: SavedDocument | null }) {
+  if (!document) return null;
+  return (
+    <p className="mb-2 flex items-center justify-center gap-1 text-xs font-medium text-green-700">
+      <ShieldCheck className="h-4 w-4 shrink-0" />
+      <span className="truncate">On file: {document.fileName}</span>
+      {document.url && (
+        <a
+          href={document.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-bold underline"
+        >
+          View
+        </a>
+      )}
+    </p>
+  );
+}
 
 interface Step2Props {
   onSubmit: (data: PersonalDetailsForm) => void;
@@ -89,6 +120,8 @@ export function Step2PersonalDetails({
   const [panStatus, setPanStatus] = useState<"idle" | "verified">("idle");
   // Why DigiLocker gave no PAN, as shown under the PAN field; null when there is no issue.
   const [panIssue, setPanIssue] = useState<string | null>(null);
+  // Why the saved PAN is not verified. Apart from panIssue, which also starts polling.
+  const [savedPanIssue, setSavedPanIssue] = useState<string | null>(null);
   // An attempt ended without a result; keep looking, as the backend may still save one.
   const [awaitingBackend, setAwaitingBackend] = useState(false);
   const [aadhaarStatus, setAadhaarStatus] = useState<
@@ -102,6 +135,10 @@ export function Step2PersonalDetails({
   const [emailOtp, setEmailOtp] = useState("");
   const [emailResendIn, setEmailResendIn] = useState(0);
   const [showEmailOtp, setShowEmailOtp] = useState(false);
+
+  const [savedDocuments, setSavedDocuments] = useState<
+    SavedDetails["documents"] | null
+  >(null);
 
   const [showNameMismatch, setShowNameMismatch] = useState(false);
   const [showAgeAlert, setShowAgeAlert] = useState(false);
@@ -165,6 +202,15 @@ export function Step2PersonalDetails({
         const res = await apiClient.getCompleteProfile();
         const profile =
           res?.profile || (res as any)?.data?.profile || (res as any)?.data;
+
+        // No application filed yet: show everything already saved on the profile. Runs
+        // first, so the verified values below still win.
+        const savedDetails = readSavedDetails(res);
+        if (savedDetails && isMounted) {
+          fillFromSavedDetails(savedDetails.fields);
+          setSavedDocuments(savedDetails.documents);
+        }
+
         const targetEmail = profile?.professionalEmail
           ? String(profile.professionalEmail).trim()
           : "";
@@ -186,6 +232,11 @@ export function Step2PersonalDetails({
         const pan = readPan(res);
         const targetPan = (pan.panNumber || "").toUpperCase();
         const isPanVerifiedOnProfile = pan.panVerified;
+        const aadhaar = readAadhaarStatus(res);
+        if (isMounted) {
+          setSavedPanIssue(readPanStatus(res).issue);
+          setAadhaarError(aadhaar.issue);
+        }
         // Still true after a page reload, so the customer keeps seeing why.
         if (isMounted && pan.panReason === PAN_ALREADY_REGISTERED) {
           setPanIssue(describeMissingPan(pan.panReason, pan.panMessage));
@@ -209,16 +260,10 @@ export function Step2PersonalDetails({
           }
         }
 
-        const isDigilockerCompleted =
-          String(profile?.digilockerStatus || "").toUpperCase() ===
-            "CONSENT_COMPLETED" ||
-          profile?.aadhaarVerification?.verified === true ||
-          String(profile?.aadhaarVerification?.verified).toLowerCase() ===
-            "true";
         const targetAadhaar = String(
           profile?.aadhaarVerification?.aadhaarNumber || "",
         ).replace(/\D/g, "");
-        if (isDigilockerCompleted && isMounted) {
+        if (aadhaar.verified && isMounted) {
           const currentAadhaar = String(watch("aadhaarNumber") || "").replace(
             /\D/g,
             "",
@@ -295,7 +340,7 @@ export function Step2PersonalDetails({
   // Same idea for a whole attempt that looked failed: the backend can finish verifying
   // after the form has given up, which left customers on "Retry" with both documents
   // already verified. Looks for a while, and whenever the customer returns to this tab.
-  const completeRef = React.useRef<(profile: AadhaarProfile) => void>(() => {});
+  const completeRef = React.useRef<(profile: AadhaarProfile) => void>(() => { });
   React.useEffect(() => {
     if (!awaitingBackend) return;
     let stopped = false;
@@ -630,14 +675,25 @@ export function Step2PersonalDetails({
   const handleDigilockerSubmit = async () => {
     const digits = String(watch("aadhaarNumber") || "").replace(/\D/g, "");
 
+    const pan = String(watch("panNumber") || "")
+      .trim()
+      .toUpperCase();
+
     traceStart("step 1/7 — DigiLocker button pressed", {
       aadhaarNumber: digits,
+      panNumber: pan,
     });
 
     if (digits.length !== 12) {
       traceStop(
         `the aadhaar number is ${digits.length} digits, not 12 — nothing was sent`,
       );
+      return;
+    }
+
+    if (!PAN_PATTERN.test(pan)) {
+      traceStop("the PAN is not valid — nothing was sent");
+      toast.error("Please enter a valid PAN number.");
       return;
     }
 
@@ -667,7 +723,12 @@ export function Step2PersonalDetails({
         }
       }
 
-      const { session, error } = await fetchDigilockerSession(digits);
+      const { session, error } = await fetchDigilockerSession(digits, pan, {
+        aadhaar:
+          digilockerStatus === "verified" &&
+          verifiedAadhaarRef.current === digits,
+        pan: verifiedPansRef.current.has(pan),
+      });
       if (!session) {
         popup?.close();
         digilockerPopupRef.current = null;
@@ -730,6 +791,33 @@ export function Step2PersonalDetails({
       return;
     }
     steerPopupTo(popup, digilockerSession.url);
+  };
+
+  const fillFromSavedDetails = (fields: SavedDetails["fields"]) => {
+    const {
+      firstName,
+      middleName,
+      lastName,
+      gender: savedGender,
+      ...rest
+    } = fields;
+
+    // These are read-only in the form, so nothing typed can be lost. The three name parts
+    // go together: the form may be holding the full name in First Name.
+    if (firstName) {
+      setValue("firstName", firstName, { shouldValidate: true });
+      setValue("middleName", middleName, { shouldValidate: true });
+      setValue("lastName", lastName, { shouldValidate: true });
+    }
+    if (savedGender) setValue("gender", savedGender, { shouldValidate: true });
+
+    // The customer may have started typing before the profile arrived.
+    for (const [key, value] of Object.entries(rest)) {
+      const field = key as keyof typeof rest;
+      if (value && !String(watch(field) || "").trim()) {
+        setValue(field, value, { shouldValidate: true });
+      }
+    }
   };
 
   // Copies what DigiLocker returned into the form. Also used after a page reload.
@@ -875,16 +963,25 @@ export function Step2PersonalDetails({
       setValue("aadhaarNumber", digits, { shouldValidate: true });
     }
 
-    trace(
-      "consent confirmed — now calling the aadhaar validate endpoint",
-      digits,
-    );
+    // An attempt made only for the PAN leaves the verified Aadhaar alone.
+    const wasAadhaarVerified =
+      digilockerStatus === "verified" && verifiedAadhaarRef.current === digits;
+    if (!wasAadhaarVerified) {
+      trace(
+        "consent confirmed — now calling the aadhaar validate endpoint",
+        digits,
+      );
+    }
 
-    const ok = await verifyAadhaarNumber(digits);
+    const ok = wasAadhaarVerified || (await verifyAadhaarNumber(digits));
     if (ok) {
       trace("VERIFIED — the form is unlocked");
       setDigilockerStatus("verified");
-      toast.success("Aadhaar verified through DigiLocker.");
+      if (!wasAadhaarVerified) {
+        toast.success("Aadhaar verified through DigiLocker.");
+      } else if (profile?.panVerified) {
+        toast.success("PAN verified through DigiLocker.");
+      }
       const formPan = String(watch("panNumber") || "")
         .trim()
         .toUpperCase();
@@ -947,9 +1044,11 @@ export function Step2PersonalDetails({
   const hasTwelveAadhaarDigits =
     String(watch("aadhaarNumber") || "").replace(/\D/g, "").length === 12;
 
-  // DigiLocker fills the PAN. Typing it opens up only once DigiLocker has been tried and
-  // did not give one, so a PAN that is not linked there does not block the application.
-  const canEnterPan = panStatus !== "verified" && digilockerStatus !== "idle";
+  // Both numbers go to the backend with the DigiLocker request, so the PAN is typed first.
+  const hasValidPan = PAN_PATTERN.test(String(panNumber || "").trim());
+  const canEnterPan = panStatus !== "verified" && !isRequestingDigilocker;
+  // The separate PAN check is the fallback, offered only once DigiLocker has been tried.
+  const canVerifyPan = panStatus !== "verified" && digilockerStatus !== "idle";
 
   return (
     <form
@@ -1060,43 +1159,13 @@ export function Step2PersonalDetails({
                     Verifying Aadhaar...
                   </div>
                 )}
-                {aadhaarStatus === "valid" && (
-                  <div
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "gap-2",
-                      "mt-2",
-                      "text-sm",
-                      "text-green-600",
-                      "font-medium",
-                    )}
-                  >
-                    <svg
-                      className={cn("w-4", "h-4")}
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2.5}
-                        d="M5 13l4 4L19 7"
-                      />
-                    </svg>
-                    Aadhaar verified successfully!
-                  </div>
-                )}
               </div>
             );
           }}
         />
         {/* Show Aadhaar API error OR zod format error */}
         {aadhaarError ? (
-          <p className={cn("text-red-500", "text-sm", "mt-1")}>
-            {aadhaarError}
-          </p>
+          <VerificationNote message={aadhaarError} />
         ) : (
           errors.aadhaarNumber && (
             <p className={cn("text-red-500", "text-sm", "mt-1")}>
@@ -1105,108 +1174,6 @@ export function Step2PersonalDetails({
           )
         )}
 
-        {/* Aadhaar verification through DigiLocker. type="button" is load-bearing: this
-            sits inside the application form, and a bare <button> would submit it. */}
-        <div className="mt-3 space-y-3">
-          {digilockerStatus === "verified" && (
-            <div
-              className={cn(
-                "flex",
-                "items-center",
-                "gap-2",
-                "rounded-xl",
-                "border",
-                "border-green-200",
-                "bg-green-50",
-                "px-4",
-                "py-3",
-              )}
-            >
-              <ShieldCheck
-                className={cn("w-5", "h-5", "text-green-600", "shrink-0")}
-              />
-              <p className={cn("text-sm", "font-medium", "text-green-700")}>
-                Aadhaar verified through DigiLocker
-              </p>
-            </div>
-          )}
-          {(digilockerStatus !== "verified" || panStatus !== "verified") && (
-            <>
-              <Button
-                type="button"
-                onClick={handleDigilockerSubmit}
-                disabled={!hasTwelveAadhaarDigits || isRequestingDigilocker}
-                className={cn(
-                  "w-full",
-                  "h-12",
-                  "rounded-xl",
-                  "bg-[#1c2b4f]",
-                  "hover:bg-[#16223f]",
-                  "text-white",
-                  "text-base",
-                  "font-bold",
-                  "shadow-sm",
-                  "transition-all",
-                  "disabled:opacity-50",
-                )}
-              >
-                {isRequestingDigilocker ? (
-                  <span
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "justify-center",
-                      "gap-2",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "w-4",
-                        "h-4",
-                        "border-2",
-                        "border-white/70",
-                        "border-t-transparent",
-                        "rounded-full",
-                        "animate-spin",
-                      )}
-                    />
-                    Opening DigiLocker...
-                  </span>
-                ) : (
-                  <span
-                    className={cn(
-                      "flex",
-                      "items-center",
-                      "justify-center",
-                      "gap-2",
-                    )}
-                  >
-                    <ShieldCheck className={cn("w-4", "h-4")} />
-                    {digilockerStatus === "failed"
-                      ? "Retry DigiLocker verification"
-                      : digilockerStatus === "verified"
-                        ? "Verify PAN with DigiLocker"
-                        : "Verify Aadhaar & PAN with DigiLocker"}
-                  </span>
-                )}
-              </Button>
-              <p
-                className={cn(
-                  "text-[11px]",
-                  "text-gray-500",
-                  "mt-2",
-                  "text-center",
-                )}
-              >
-                {hasTwelveAadhaarDigits
-                  ? digilockerStatus === "verified"
-                    ? "Submit to open DigiLocker and verify your PAN."
-                    : "Submit to open DigiLocker and give consent. Select both Aadhaar and PAN."
-                  : "Enter all 12 digits of your Aadhaar to continue."}
-              </p>
-            </>
-          )}
-        </div>
       </div>
 
       {/* PAN row */}
@@ -1294,17 +1261,15 @@ export function Step2PersonalDetails({
                 PAN verified successfully!
               </div>
             )}
-            {panStatus !== "verified" && !panIssue && (
+            {/* {panStatus !== "verified" && !panIssue && (
               <p className={cn("text-gray-500", "text-xs", "mt-2")}>
-                {canEnterPan
+                {canVerifyPan
                   ? "PAN not received from DigiLocker? Enter it here and verify it."
-                  : "Your PAN fills in automatically once DigiLocker verifies it."}
+                  : "Enter your PAN. It is verified together with your Aadhaar through DigiLocker."}
               </p>
-            )}
-            {panIssue && panStatus !== "verified" && (
-              <p role="alert" className={cn("text-red-600", "text-sm", "mt-2")}>
-                {panIssue}
-              </p>
+            )} */}
+            {panStatus !== "verified" && (
+              <VerificationNote message={panIssue ?? savedPanIssue} />
             )}
             {errors.panNumber && (
               <p className={cn("text-red-500", "text-sm", "mt-1")}>
@@ -1312,7 +1277,7 @@ export function Step2PersonalDetails({
               </p>
             )}
           </div>
-          {canEnterPan && (
+          {/* {canVerifyPan && (
             <Button
               type="button"
               variant="outline"
@@ -1336,9 +1301,97 @@ export function Step2PersonalDetails({
             >
               {isVerifyingPan ? "Verifying..." : "Verify PAN"}
             </Button>
-          )}
+          )} */}
         </div>
       </div>
+
+      {/* DigiLocker verification, below both numbers because both are sent with the request.
+          type="button" is load-bearing: a bare <button> would submit the application. */}
+      {(digilockerStatus !== "verified" || panStatus !== "verified") && (
+        <>
+          <Button
+            type="button"
+            onClick={handleDigilockerSubmit}
+            disabled={
+              !hasTwelveAadhaarDigits ||
+              !hasValidPan ||
+              isRequestingDigilocker ||
+              isVerifyingPan
+            }
+            className={cn(
+              "w-full",
+              "h-12",
+              "rounded-xl",
+              "bg-[#1c2b4f]",
+              "hover:bg-[#16223f]",
+              "text-white",
+              "text-base",
+              "font-bold",
+              "shadow-sm",
+              "transition-all",
+              "disabled:opacity-50",
+            )}
+          >
+            {isRequestingDigilocker ? (
+              <span
+                className={cn(
+                  "flex",
+                  "items-center",
+                  "justify-center",
+                  "gap-2",
+                )}
+              >
+                <span
+                  className={cn(
+                    "w-4",
+                    "h-4",
+                    "border-2",
+                    "border-white/70",
+                    "border-t-transparent",
+                    "rounded-full",
+                    "animate-spin",
+                  )}
+                />
+                Opening DigiLocker...
+              </span>
+            ) : (
+              <span
+                className={cn(
+                  "flex",
+                  "items-center",
+                  "justify-center",
+                  "gap-2",
+                )}
+              >
+                <ShieldCheck className={cn("w-4", "h-4")} />
+                {digilockerStatus === "failed"
+                  ? "Retry DigiLocker verification"
+                  : digilockerStatus === "verified"
+                    ? "Verify PAN with DigiLocker"
+                    : panStatus === "verified"
+                      ? "Verify Aadhaar with DigiLocker"
+                      : "Verify Aadhaar & PAN with DigiLocker"}
+              </span>
+            )}
+          </Button>
+          <p
+            className={cn(
+              "text-[11px]",
+              "text-gray-500",
+              "mt-2",
+              "text-center",
+            )}
+          >
+            {/* {hasTwelveAadhaarDigits && hasValidPan
+              ? digilockerStatus === "verified"
+                ? "Submit to open DigiLocker and verify your PAN."
+                : panStatus === "verified"
+                  ? "Submit to open DigiLocker and verify your Aadhaar."
+                  : "Submit to open DigiLocker and give consent. Select both Aadhaar and PAN."
+              : "Enter your 12-digit Aadhaar and a valid PAN to continue."} */}
+          </p>
+        </>
+      )}
 
       {/* Name row */}
       <div className={cn("grid", "grid-cols-1", "md:grid-cols-3", "gap-4")}>
@@ -1968,6 +2021,7 @@ export function Step2PersonalDetails({
               <br />
               (Max 10MB)
             </div>
+            <SavedDocumentNote document={savedDocuments?.pan} />
             <FileUpload
               accept=".jpg,.jpeg,.png,.pdf"
               onFileChange={handleFileChange("panImage")}
@@ -2020,6 +2074,7 @@ export function Step2PersonalDetails({
               Note: Please upload a single PDF containing both side Aadhaar
               image
             </div>
+            <SavedDocumentNote document={savedDocuments?.aadhaar} />
             <FileUpload
               accept=".jpg,.jpeg,.png,.pdf"
               onFileChange={handleFileChange("aadhaarImage")}
