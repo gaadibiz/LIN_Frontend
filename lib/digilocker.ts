@@ -196,13 +196,14 @@ const readErrorMessage = (res: unknown): string | null => {
 };
 
 /**
- * Asks the backend to open a DigiLocker session for this Aadhaar number.
+ * Asks the backend to open a DigiLocker session for this Aadhaar number, and PAN when given.
  *
  * Never throws — the caller shows the returned `error` (or its own fallback) rather than
  * breaking the form.
  */
 export const fetchDigilockerSession = async (
   rawAadhaar: unknown,
+  panNumber?: string,
 ): Promise<DigilockerSessionResult> => {
   const cleanAadhaar = String(rawAadhaar ?? '').replace(/\D/g, '');
   if (cleanAadhaar.length !== 12) {
@@ -216,10 +217,11 @@ export const fetchDigilockerSession = async (
     trace('step 3/7 — asking the backend for a consent url', {
       endpoint: `${config.apiUrl}/api/auth/aadhaar/request-digilocker`,
       aadhaarNumber: cleanAadhaar,
+      panNumber,
       redirectUrl: buildCallbackUrl(),
     });
 
-    const res = await apiClient.requestDigilocker(cleanAadhaar, buildCallbackUrl());
+    const res = await apiClient.requestDigilocker(cleanAadhaar, buildCallbackUrl(), panNumber);
     trace('backend answered', res);
 
     // A 200 that says `status: "error"` is a refusal with a reason — surface it as-is.
@@ -585,6 +587,21 @@ export const readAadhaarProfile = (
         }
       : {}),
   };
+};
+
+/**
+ * Are both the Aadhaar and the PAN on this complete-profile response verified?
+ *
+ * A number being present proves nothing: the backend saves both, unverified, as soon as
+ * DigiLocker is requested. The Aadhaar rule matches the one the personal-details form uses.
+ */
+export const isKycVerified = (res: unknown): boolean => {
+  const { profile, verification } = locateVerification(res);
+  const aadhaarVerified =
+    readAadhaarProfile(res) !== null ||
+    (Boolean(asNonEmptyString(verification.aadhaarNumber)) &&
+      String(profile.digilockerStatus ?? '').toUpperCase() === 'CONSENT_COMPLETED');
+  return aadhaarVerified && readPan(res).panVerified;
 };
 
 /**

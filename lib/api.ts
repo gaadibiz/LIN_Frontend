@@ -298,6 +298,16 @@ class ApiClient {
   async getCompleteProfile(): Promise<ApiResponse> {
     return this.request<ApiResponse>('/api/users/profile/complete', {
       method: 'GET',
+      // Always the current record: a cached copy would hide a sync that just ran.
+      cache: 'no-store',
+    });
+  }
+
+  // Syncs a loan with Finnaux. Read getCompleteProfile afterwards for the new figures.
+  async syncActiveLoan(applicationId: number): Promise<ApiResponse> {
+    return this.request<ApiResponse>('/api/loans/sync-active', {
+      method: 'POST',
+      body: JSON.stringify({ applicationId }),
     });
   }
 
@@ -487,10 +497,14 @@ class ApiClient {
   // `redirectUrl` is where the backend should send the browser once it knows the
   // outcome — our own callback page. Sent only when we have one (never on the server),
   // so a backend that ignores the field still sees the body it expects.
-  async requestDigilocker(aadhaarNumber: string, redirectUrl?: string): Promise<ApiResponse> {
+  async requestDigilocker(aadhaarNumber: string, redirectUrl?: string, panNumber?: string): Promise<ApiResponse> {
     return this.request<ApiResponse>('/api/auth/aadhaar/request-digilocker', {
       method: 'POST',
-      body: JSON.stringify(redirectUrl ? { aadhaarNumber, redirectUrl } : { aadhaarNumber }),
+      body: JSON.stringify({
+        aadhaarNumber,
+        ...(panNumber ? { panNumber } : {}),
+        ...(redirectUrl ? { redirectUrl } : {}),
+      }),
     });
   }
 

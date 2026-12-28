@@ -10,6 +10,7 @@ import {
   getApplicationBlock,
   formatApplicationStatus,
   isRepayableApplication,
+  isSyncableApplication,
   getReapplyEligibilityBlock,
   getReloanEligibilityBlock,
   IN_PROCESS_LABEL,
@@ -59,6 +60,11 @@ import {
   DocumentVerificationForm,
 } from "@/lib/signup-schemas";
 import { FileUpload } from "@/components/ui/file-upload";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { DigilockerModal } from "@/components/signup/DigilockerModal";
 import {
@@ -79,6 +85,8 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;
+
 // Collection account customers repay into, shown on the Repay loan tab.
 const REPAYMENT_DETAILS = [
   { label: "Account holder", value: "NAVEEN FINANCE PVT LTD", copyable: false },
@@ -96,6 +104,45 @@ const REPAYMENT_DETAILS = [
 // upi://pay?pa=naveen8665@idfcbank ... mid=MID10292458665). Rendered from
 // public/qr/MerchantQRCode_Naveen8665@idfcbank_1st Acconut_17.08.26.pdf.
 const REPAYMENT_QR_SRC = "/qr/naveen-finance-upi-qr.png";
+
+// Finnaux loan figures. The backend leaves them empty until the loan exists in Finnaux.
+const formatFinnauxAmount = (value: unknown): string | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) ? `₹${amount.toLocaleString("en-IN")}` : null;
+};
+
+// Date-only values parse as UTC, so they are formatted in UTC to keep the same day.
+const formatFinnauxDate = (value: unknown): string => {
+  const date = value ? new Date(String(value)) : null;
+  if (!date || Number.isNaN(date.getTime())) return "-";
+  return date.toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+};
+
+const statusBadgeClass = (status: unknown): string => {
+  const label = formatApplicationStatus(status as string);
+  if (label === IN_PROCESS_LABEL) return "bg-amber-100 text-amber-700";
+  switch (label.toUpperCase().replace(/[\s-]+/g, "_")) {
+    case "REJECTED":
+    case "DECLINED":
+    case "OVERDUE":
+      return "bg-red-100 text-red-700";
+    case "PARTIALLY_PAID":
+      return "bg-blue-100 text-blue-700";
+    case "APPROVED":
+    case "DISBURSED":
+    case "LIVE":
+    case "COMPLETED":
+      return "bg-emerald-100 text-emerald-700";
+    default:
+      return "bg-gray-100 text-gray-700";
+  }
+};
 
 const copyRepaymentDetail = async (detail: {
   label: string;
@@ -176,11 +223,11 @@ function ReloanFlow() {
 
           const statusFromProfile =
             p.digilockerStatus === "CONSENT_COMPLETED" ||
-            p.aadhaarVerification?.digilockerStatus === "CONSENT_COMPLETED"
+              p.aadhaarVerification?.digilockerStatus === "CONSENT_COMPLETED"
               ? "CONSENT_COMPLETED"
               : p.digilockerStatus ||
-                p.aadhaarVerification?.digilockerStatus ||
-                "unverified";
+              p.aadhaarVerification?.digilockerStatus ||
+              "unverified";
           setDigilockerStatus(statusFromProfile);
 
           const aadhaarNum =
@@ -751,15 +798,25 @@ function DashboardContent() {
   const digilockerPopupRef = React.useRef<Window | null>(null);
   const digilockerAadhaarRef = React.useRef<string>("");
 
-  // PAN, verified in the same DigiLocker consent. Typing it opens up only once the
-  // Aadhaar is verified or an attempt has been made, and DigiLocker gave no PAN.
+  // PAN, verified in the same DigiLocker consent. An unverified one can be typed straight
+  // away, because it is sent along with the Aadhaar when DigiLocker is opened.
   const [userPan, setUserPan] = React.useState("");
   const [isPanVerified, setIsPanVerified] = React.useState(false);
   const [isVerifyingPan, setIsVerifyingPan] = React.useState(false);
   const [digilockerTried, setDigilockerTried] = React.useState(false);
   const [panIssue, setPanIssue] = React.useState<string | null>(null);
   const isAadhaarVerified = aadhaarDigilockerStatus === "CONSENT_COMPLETED";
-  const canEnterPan = !isPanVerified && (isAadhaarVerified || digilockerTried);
+  const canEnterPan = !isPanVerified && !isRequestingDigilocker;
+  // The separate PAN check is the fallback, once DigiLocker has had its chance.
+  const canVerifyPan = !isPanVerified && (isAadhaarVerified || digilockerTried);
+  const canOpenDigilocker =
+    userAadhaar.replace(/\D/g, "").length === 12 && PAN_PATTERN.test(userPan);
+  const unverifiedDetails = [
+    !isAadhaarVerified && "Aadhaar",
+    !isPanVerified && "PAN",
+  ]
+    .filter(Boolean)
+    .join(" and ");
 
   const acceptPan = React.useCallback((pan: string) => {
     setUserPan(pan.trim().toUpperCase());
@@ -795,7 +852,7 @@ function DashboardContent() {
 
   const handleVerifyPan = async () => {
     const pan = userPan.trim().toUpperCase();
-    if (!/^[A-Z]{5}\d{4}[A-Z]$/.test(pan)) {
+    if (!PAN_PATTERN.test(pan)) {
       toast.error("Please enter a valid PAN number.");
       return;
     }
@@ -823,13 +880,19 @@ function DashboardContent() {
 
   const handleDigilockerSubmit = async () => {
     const digits = String(userAadhaar || "").replace(/\D/g, "");
+    const pan = userPan.trim().toUpperCase();
 
     traceStart("step 1/7 — DigiLocker button pressed", {
       aadhaarNumber: digits,
+      panNumber: pan,
     });
 
     if (digits.length !== 12) {
       toast.error("Please enter a valid 12-digit Aadhaar number.");
+      return;
+    }
+    if (!PAN_PATTERN.test(pan)) {
+      toast.error("Please enter a valid PAN number.");
       return;
     }
 
@@ -841,7 +904,7 @@ function DashboardContent() {
 
     setIsRequestingDigilocker(true);
     try {
-      const { session, error } = await fetchDigilockerSession(digits);
+      const { session, error } = await fetchDigilockerSession(digits, pan);
       if (!session) {
         popup?.close();
         digilockerPopupRef.current = null;
@@ -1055,6 +1118,87 @@ function DashboardContent() {
 
   // State for real loan history already declared above
 
+  // Puts a profile's loans on screen. Shared by the first load and the Refresh button.
+  const showLoans = (p: any, submittedApplications: any[]) => {
+    // Extract and merge actual loan applications/loans from the profile.
+    // Drafts are excluded, so they show up neither here nor in Track Loan.
+    const allData: any[] = submittedApplications.map((app: any) => ({
+      id: `APP-${app.id}`,
+      rawId: app.id,
+      number: formatAppNumber(
+        app.id,
+        p.aadhaarVerification?.aadhaarNumber,
+      ),
+      amount: app.loanAmount
+        ? `₹${app.loanAmount.toLocaleString("en-IN")}`
+        : "Evaluating",
+      rawAmount: app.loanAmount,
+      finnauxLoanAmount: formatFinnauxAmount(app.finnauxLoanAmount),
+      finnauxNetPayableAmount: formatFinnauxAmount(
+        app.finnauxNetPayableAmount,
+      ),
+      finnauxLoanDate: formatFinnauxDate(app.finnauxLoanDate),
+      finnauxDueDate: formatFinnauxDate(app.finnauxDueDate),
+      date: new Date(app.createdAt).toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }),
+      lastUpdate: new Date(app.updatedAt || app.createdAt).toLocaleDateString(
+        "en-GB",
+        { day: "2-digit", month: "short", year: "numeric" },
+      ),
+      status: app.status || "PENDING",
+      type: app.loanType?.replace(/_/g, " ") || "Personal Loan",
+      source: "Application",
+    }));
+
+    setLoanHistoryData(
+      allData.sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+      ),
+    );
+
+    setLoanApplications(
+      Array.isArray(p.loanApplications) ? p.loanApplications : [],
+    );
+  };
+
+  const [refreshingLoanId, setRefreshingLoanId] = React.useState<
+    number | null
+  >(null);
+
+  // Syncs one loan with Finnaux, then reads the profile again: the sync's own answer is not
+  // relied on for the new figures. Only the loans are taken from the profile, so unsaved
+  // edits on other tabs are kept.
+  const handleRefreshLoan = async (applicationId: number) => {
+    setRefreshingLoanId(applicationId);
+    try {
+      const { apiClient } = await import("@/lib/api");
+      const synced = await apiClient.syncActiveLoan(applicationId);
+      if (synced?.success === false) throw new Error(synced.message);
+
+      const response = await apiClient.getCompleteProfile();
+      const profile = response?.profile as any;
+      const submitted = getSubmittedApplications<any>(
+        profile?.loanApplications,
+      );
+      if (submitted.length === 0) {
+        throw new Error(
+          "Could not refresh your loan details. Please try again.",
+        );
+      }
+      showLoans(profile, submitted);
+      toast.success("Loan details updated.");
+    } catch (e: any) {
+      toast.error(
+        e.message || "Could not refresh your loan details. Please try again.",
+      );
+    } finally {
+      setRefreshingLoanId(null);
+    }
+  };
+
   // Fetch data on mount
   React.useEffect(() => {
     async function fetchData() {
@@ -1194,34 +1338,7 @@ function DashboardContent() {
             ]);
           }
 
-          // Extract and merge actual loan applications/loans from the profile.
-          // Drafts are excluded, so they show up neither here nor in Track Loan.
-          const allData: any[] = submittedApplications.map((app: any) => ({
-            id: `APP-${app.id}`,
-            rawId: app.id,
-            number: formatAppNumber(
-              app.id,
-              p.aadhaarVerification?.aadhaarNumber,
-            ),
-            amount: app.loanAmount
-              ? `₹${app.loanAmount.toLocaleString()}`
-              : "Evaluating",
-            rawAmount: app.loanAmount,
-            date: new Date(app.createdAt).toLocaleDateString("en-GB", {
-              day: "2-digit",
-              month: "short",
-              year: "numeric",
-            }),
-            status: app.status || "PENDING",
-            type: app.loanType?.replace(/_/g, " ") || "Personal Loan",
-            source: "Application",
-          }));
-
-          setLoanHistoryData(
-            allData.sort(
-              (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-            ),
-          );
+          showLoans(p, submittedApplications);
 
           const activeApp = submittedApplications.length > 0;
           const profileComplete = !!(
@@ -1234,9 +1351,6 @@ function DashboardContent() {
           const missing = requiredTypes.filter((type) => !(byType[type] > 0));
 
           setHasApplication(activeApp);
-          setLoanApplications(
-            Array.isArray(p.loanApplications) ? p.loanApplications : [],
-          );
           setProfileAadhaar(p.aadhaarVerification?.aadhaarNumber || "");
           setIsProfileComplete(profileComplete);
           setMissingDocs(missing);
@@ -1375,6 +1489,37 @@ function DashboardContent() {
 
   const renderDashboardContent = () => (
     <div className="space-y-16">
+      {unverifiedDetails && (
+        <div
+          role="alert"
+          className="max-w-5xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-amber-50 border border-amber-200 rounded-3xl p-6"
+        >
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-6 h-6 shrink-0 text-amber-600" />
+            <div className="space-y-1">
+              <h3 className="text-lg font-bold text-gray-900">
+                Verify your {unverifiedDetails}
+              </h3>
+              <p className="text-sm text-gray-600">
+                Your {unverifiedDetails}{" "}
+                {unverifiedDetails.includes(" and ") ? "are" : "is"} not verified yet. Please verify again
+                with DigiLocker.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              document
+                .getElementById("identity-verification")
+                ?.scrollIntoView({ behavior: "smooth" })
+            }
+            className="shrink-0 h-11 px-6 rounded-xl bg-[#1c2b4f] hover:bg-[#16223f] text-white text-sm font-bold transition-colors"
+          >
+            Verify now
+          </button>
+        </div>
+      )}
       {hasApplication && missingDocs.length > 0 && (
         <div className="bg-gradient-to-br from-[#FEF2F2] to-[#FFF7ED] border border-red-100 rounded-3xl p-6 md:p-8 shadow-[0_10px_35px_rgb(239,68,68,0.06)] space-y-6">
           <div className="flex flex-col md:flex-row items-start justify-between gap-6">
@@ -1486,7 +1631,7 @@ function DashboardContent() {
           ))}
 
           {/* Aadhaar Field with DigiLocker Verification System */}
-          <div className="space-y-2.5">
+          <div id="identity-verification" className="space-y-2.5 scroll-mt-40">
             <div className="flex justify-between items-center px-1">
               <label className="text-[15px] font-medium text-[#111827] block">
                 Aadhaar Card Number
@@ -1517,11 +1662,10 @@ function DashboardContent() {
                   }
                 }}
                 placeholder="Enter 12-digit Aadhaar Number"
-                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${
-                  aadhaarDigilockerStatus === "CONSENT_COMPLETED"
-                    ? "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
-                    : "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
-                }`}
+                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${aadhaarDigilockerStatus === "CONSENT_COMPLETED"
+                  ? "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
+                  : "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                  }`}
                 readOnly={aadhaarDigilockerStatus === "CONSENT_COMPLETED"}
               />
               <div className="absolute right-5 top-1/2 -translate-y-1/2 text-gray-400">
@@ -1555,7 +1699,7 @@ function DashboardContent() {
                   <ShieldCheck className="w-4 h-4 mr-1 shrink-0 text-green-600" />
                   Verified
                 </span>
-              ) : canEnterPan ? (
+              ) : canVerifyPan ? (
                 <button
                   type="button"
                   onClick={handleVerifyPan}
@@ -1584,13 +1728,12 @@ function DashboardContent() {
                   )
                 }
                 placeholder={
-                  canEnterPan ? "Enter 10-character PAN" : "Filled by DigiLocker"
+                  "Enter 10-character PAN"
                 }
-                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${
-                  canEnterPan
-                    ? "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
-                    : "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
-                }`}
+                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${canEnterPan
+                  ? "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                  : "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
+                  }`}
                 readOnly={!canEnterPan || isVerifyingPan}
               />
               <div className="absolute right-5 top-1/2 -translate-y-1/2 text-gray-400">
@@ -1615,7 +1758,8 @@ function DashboardContent() {
                 onClick={handleDigilockerSubmit}
                 disabled={
                   isRequestingDigilocker ||
-                  userAadhaar.replace(/\D/g, "").length !== 12
+                  isVerifyingPan ||
+                  !canOpenDigilocker
                 }
                 className="w-full md:w-auto inline-flex items-center justify-center gap-2 h-12 px-8 rounded-xl bg-[#1c2b4f] hover:bg-[#16223f] text-white text-[15px] font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -1629,9 +1773,9 @@ function DashboardContent() {
                       : "Verify Aadhaar & PAN with DigiLocker"}
               </button>
               <p className="text-gray-500 text-xs px-1 font-medium">
-                {userAadhaar.replace(/\D/g, "").length === 12
+                {canOpenDigilocker
                   ? "Select both Aadhaar and PAN on the DigiLocker consent screen."
-                  : "Enter your 12-digit Aadhaar number to continue."}
+                  : "Enter your 12-digit Aadhaar number and a valid PAN to continue."}
               </p>
             </div>
           )}
@@ -1674,11 +1818,10 @@ function DashboardContent() {
                 value={userProfessionalEmail}
                 onChange={(e) => setUserProfessionalEmail(e.target.value)}
                 placeholder="name@company.com"
-                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${
-                  emailStatus === "verified"
-                    ? "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
-                    : "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
-                }`}
+                className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all pr-12 ${emailStatus === "verified"
+                  ? "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
+                  : "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                  }`}
                 readOnly={emailStatus === "verified"}
               />
               <div className="absolute right-5 top-1/2 -translate-y-1/2 text-gray-400">
@@ -1692,11 +1835,10 @@ function DashboardContent() {
 
             {/* OTP verification input container */}
             <div
-              className={`transition-all duration-500 ease-in-out overflow-hidden ${
-                showEmailOtp
-                  ? "max-h-[140px] opacity-100 mt-3 translate-y-0"
-                  : "max-h-0 opacity-0 mt-0 -translate-y-4"
-              }`}
+              className={`transition-all duration-500 ease-in-out overflow-hidden ${showEmailOtp
+                ? "max-h-[140px] opacity-100 mt-3 translate-y-0"
+                : "max-h-0 opacity-0 mt-0 -translate-y-4"
+                }`}
             >
               <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 space-y-2">
                 <InputOTP
@@ -1715,21 +1857,19 @@ function DashboardContent() {
                       <InputOTPSlot
                         key={index}
                         index={index}
-                        className={`w-full h-11 text-base transition-colors duration-200 bg-white rounded-lg border-gray-300 !ring-0 data-[active=true]:!ring-0 data-[active=true]:border-red-500 ${
-                          emailStatus === "verified"
-                            ? "border-green-500 bg-green-50 text-green-700"
-                            : ""
-                        }`}
+                        className={`w-full h-11 text-base transition-colors duration-200 bg-white rounded-lg border-gray-300 !ring-0 data-[active=true]:!ring-0 data-[active=true]:border-red-500 ${emailStatus === "verified"
+                          ? "border-green-500 bg-green-50 text-green-700"
+                          : ""
+                          }`}
                       />
                     ))}
                   </InputOTPGroup>
                 </InputOTP>
                 <p
-                  className={`text-xs font-medium ${
-                    emailStatus === "verified"
-                      ? "text-green-600"
-                      : "text-gray-500"
-                  }`}
+                  className={`text-xs font-medium ${emailStatus === "verified"
+                    ? "text-green-600"
+                    : "text-gray-500"
+                    }`}
                 >
                   {emailStatus === "verified"
                     ? "OTP verified successfully!"
@@ -1814,13 +1954,12 @@ function DashboardContent() {
                       detail.id === "emp_1" ||
                       detail.id === "emp_3"
                     }
-                    className={`w-full border rounded-2xl px-6 py-4 font-medium outline-none pr-12 transition-all shadow-sm ${
-                      editingFields[detail.id] &&
+                    className={`w-full border rounded-2xl px-6 py-4 font-medium outline-none pr-12 transition-all shadow-sm ${editingFields[detail.id] &&
                       detail.id !== "emp_1" &&
                       detail.id !== "emp_3"
-                        ? "bg-white border-red-200 ring-2 ring-red-50 text-gray-900"
-                        : "bg-[#F9FAFB] border-gray-50 text-gray-700 cursor-default"
-                    }`}
+                      ? "bg-white border-red-200 ring-2 ring-red-50 text-gray-900"
+                      : "bg-[#F9FAFB] border-gray-50 text-gray-700 cursor-default"
+                      }`}
                   />
                 )}
                 {detail.id !== "emp_1" && detail.id !== "emp_3" && (
@@ -1871,11 +2010,10 @@ function DashboardContent() {
                   }
                   onBlur={() => handleBlur(detail.id)}
                   readOnly={!editingFields[detail.id]}
-                  className={`w-full border rounded-2xl px-6 py-4 font-medium outline-none pr-12 transition-all shadow-sm ${
-                    editingFields[detail.id]
-                      ? "bg-white border-red-200 ring-2 ring-red-50 text-gray-900"
-                      : "bg-[#F9FAFB] border-gray-50 text-gray-700 cursor-default"
-                  }`}
+                  className={`w-full border rounded-2xl px-6 py-4 font-medium outline-none pr-12 transition-all shadow-sm ${editingFields[detail.id]
+                    ? "bg-white border-red-200 ring-2 ring-red-50 text-gray-900"
+                    : "bg-[#F9FAFB] border-gray-50 text-gray-700 cursor-default"
+                    }`}
                 />
                 <button
                   onMouseDown={(e) => e.preventDefault()} // Prevents blur when clicking the button
@@ -1967,29 +2105,45 @@ function DashboardContent() {
             </div>
           ) : (
             Array.isArray(trackResult) &&
-            trackResult.map((result: any, idx: number) => (
-              <div
-                key={idx}
-                className="p-6 bg-gray-50 rounded-2xl border border-gray-100 space-y-4"
-              >
-                <div className="flex justify-between border-b pb-2">
-                  <span className="font-bold">Reference Number:</span>
-                  <span className="text-gray-600">{result.number}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="font-bold">Status:</span>
+            trackResult.map((match: any) => {
+              // The search keeps a copy, so read the loan again: it may have been synced since.
+              const result =
+                loanHistoryData.find((loan) => loan.id === match.id) ?? match;
+              const rows: [string, React.ReactNode][] = [
+                ["Reference Number", result.number],
+                [
+                  "Status",
                   <span
-                    className={`font-bold ${formatApplicationStatus(result.status) === IN_PROCESS_LABEL ? "text-amber-500" : "text-emerald-500"}`}
+                    key="status"
+                    className={`inline-block rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-wider ${statusBadgeClass(result.status)}`}
                   >
                     {formatApplicationStatus(result.status)}
-                  </span>
+                  </span>,
+                ],
+                ["Requested Amount", result.amount],
+                ["Loan Amount", result.finnauxLoanAmount ?? "-"],
+                // ["Net Payable", result.finnauxNetPayableAmount ?? "-"],
+                // ["Loan Date", result.finnauxLoanDate],
+                // ["Due Date", result.finnauxDueDate],
+                // ["Last Update", result.lastUpdate],
+              ];
+              return (
+                <div
+                  key={result.id}
+                  className="px-6 py-2 bg-gray-50 rounded-2xl border border-gray-100 divide-y divide-gray-200"
+                >
+                  {rows.map(([label, value]) => (
+                    <div
+                      key={label}
+                      className="flex items-center justify-between gap-4 py-3"
+                    >
+                      <span className="font-bold">{label}:</span>
+                      <span className="text-right text-gray-600">{value}</span>
+                    </div>
+                  ))}
                 </div>
-                <div className="flex justify-between">
-                  <span className="font-bold">Last Update:</span>
-                  <span className="text-gray-600">{result.date}</span>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -2009,8 +2163,24 @@ function DashboardContent() {
           {repayableLoans.map((loan, index) => (
             <div
               key={loan.id || index}
-              className="grid grid-cols-1 md:grid-cols-4 gap-6 md:gap-8 items-center p-6 bg-white rounded-3xl border border-gray-100 shadow-[0_8px_30px_rgb(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgb(239,68,68,0.08)] transition-all"
+              className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-6 gap-y-5 items-start p-4 sm:p-6 bg-white rounded-3xl border border-gray-100 shadow-[0_8px_30px_rgb(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgb(239,68,68,0.08)] transition-all"
             >
+              <div className="col-span-full flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => handleRefreshLoan(loan.rawId)}
+                  disabled={refreshingLoanId !== null}
+                  className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2 text-sm font-bold text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw
+                    size={14}
+                    className={
+                      refreshingLoanId === loan.rawId ? "animate-spin" : ""
+                    }
+                  />
+                  {refreshingLoanId === loan.rawId ? "Refreshing..." : "Refresh"}
+                </button>
+              </div>
               <div className="space-y-1">
                 <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
                   Loan Reference
@@ -2019,14 +2189,46 @@ function DashboardContent() {
                   {loan.number}
                 </p>
               </div>
-              {/* <div className="space-y-1">
+              <div className="space-y-1">
                 <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
-                  Amount
+                  Requested Amount
                 </p>
                 <p className="text-[18px] font-extrabold text-[#111827]">
                   {loan.amount}
                 </p>
-              </div> */}
+              </div>
+              <div className="space-y-1">
+                <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
+                  Loan Amount
+                </p>
+                <p className="text-[18px] font-extrabold text-[#111827]">
+                  {loan.finnauxLoanAmount ?? "-"}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
+                  Net Payable
+                </p>
+                <p className="text-[18px] font-extrabold text-[#111827]">
+                  {loan.finnauxNetPayableAmount ?? "-"}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
+                  Loan Date
+                </p>
+                <p className="text-[16px] font-bold text-gray-900">
+                  {loan.finnauxLoanDate}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
+                  Due Date
+                </p>
+                <p className="text-[16px] font-bold text-gray-900">
+                  {loan.finnauxDueDate}
+                </p>
+              </div>
               {/* <div className="space-y-1">
                 <p className="text-[12px] font-bold text-gray-400 uppercase tracking-wider">
                   Status
@@ -2037,11 +2239,11 @@ function DashboardContent() {
                 </span>
               </div> */}
               {/* Repayment collection account: static UPI QR plus bank details. */}
-              <div className="md:col-span-3 rounded-2xl border border-gray-100 bg-gray-50 p-5 space-y-3">
+              <div className="col-span-full rounded-2xl border border-gray-100 bg-gray-50 p-4 sm:p-5 space-y-3">
                 <p className="text-sm font-extrabold text-gray-900">
                   Payment details
                 </p>
-                <div className="flex flex-col sm:flex-row gap-6">
+                <div className="flex flex-wrap justify-center gap-6">
                   <div className="flex flex-col items-center gap-2 shrink-0">
                     <a
                       href={REPAYMENT_QR_SRC}
@@ -2067,14 +2269,14 @@ function DashboardContent() {
                       Download QR
                     </a>
                   </div>
-                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm content-start">
+                  <div className="flex-1 basis-[320px] min-w-0 grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-x-6 gap-y-4 text-sm content-start">
                     {REPAYMENT_DETAILS.map((detail) => (
                       <div key={detail.label}>
                         <p className="text-xs font-bold uppercase tracking-wider text-gray-400">
                           {detail.label}
                         </p>
                         <div className="flex items-center gap-2">
-                          <p className="font-bold text-gray-900 break-all">
+                          <p className="font-bold text-gray-900 min-w-0 [overflow-wrap:anywhere]">
                             {detail.value}
                           </p>
                           {detail.copyable && (
@@ -2131,19 +2333,33 @@ function DashboardContent() {
           <table className="w-full text-left">
             <thead>
               <tr className="border-b border-gray-50 bg-gray-50/30">
-                <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Action
+                </th>
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
                   Loan Reference
                 </th>
-                {/* <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
-                  Amount
-                </th> */}
-                <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Status
+                </th>
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
                   Loan Type
                 </th>
-                <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
-                  Disbursement Date
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Requested Amount
                 </th>
-                <th className="px-4 md:px-8 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider text-right"></th>
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Loan Amount
+                </th>
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Net Payable
+                </th>
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Loan Date
+                </th>
+                <th className="px-4 md:px-5 py-4 md:py-5 text-[12px] md:text-[13px] font-bold text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                  Due Date
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
@@ -2153,32 +2369,65 @@ function DashboardContent() {
                     key={loan.id}
                     className="group hover:bg-red-50/20 transition-all"
                   >
-                    <td className="px-8 py-6">
+                    <td className="px-4 md:px-5 py-6">
+                      <div className="flex items-center gap-2">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Reapply, loan ${loan.number}`}
+                              onClick={() => openTab(REAPPLY_TAB)}
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-500 hover:bg-red-500 hover:text-white transition-colors"
+                            >
+                              <ArrowUpRight size={16} />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent sideOffset={6} className="font-semibold">
+                            Reapply
+                          </TooltipContent>
+                        </Tooltip>
+                        {isSyncableApplication(loan) && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label={`Refresh details of loan ${loan.number}`}
+                                onClick={() => handleRefreshLoan(loan.rawId)}
+                                disabled={refreshingLoanId !== null}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gray-100 text-gray-600 hover:bg-gray-700 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <RefreshCw
+                                  size={16}
+                                  className={
+                                    refreshingLoanId === loan.rawId
+                                      ? "animate-spin"
+                                      : ""
+                                  }
+                                />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent sideOffset={6} className="font-semibold">
+                              Refresh loan details
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 md:px-5 py-6">
                       <div className="flex items-center gap-2">
                         <p className="text-[15px] font-extrabold text-[#111827]">
                           {loan.number}
                         </p>
                       </div>
-                      {/* Status badge hidden from Loan History.
+                    </td>
+                    <td className="px-4 md:px-5 py-6">
                       <span
-                        className={`text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider
-                                                ${
-                                                  formatApplicationStatus(
-                                                    loan.status,
-                                                  ) === IN_PROCESS_LABEL
-                                                    ? "bg-amber-100 text-amber-700"
-                                                    : loan.status === "APPROVED"
-                                                      ? "bg-emerald-100 text-emerald-700"
-                                                      : loan.status ===
-                                                          "REJECTED"
-                                                        ? "bg-red-100 text-red-700"
-                                                        : "bg-gray-100 text-gray-700"
-                                                }`}
+                        className={`inline-block whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-wider ${statusBadgeClass(loan.status)}`}
                       >
                         {formatApplicationStatus(loan.status)}
-                      </span> */}
+                      </span>
                     </td>
-                    <td className="px-8 py-6">
+                    <td className="px-4 md:px-5 py-6">
                       <div className="flex items-center gap-2">
                         <p className="text-[15px]  text-gray-600">
                           {loan.type}
@@ -2186,30 +2435,33 @@ function DashboardContent() {
                         <p className="text-[12px] text-gray-500"></p>
                       </div>
                     </td>
-                    <td className="px-8 py-6 text-gray-600 font-medium">
+                    <td className="px-4 md:px-5 py-6 text-[15px] font-bold text-[#111827] whitespace-nowrap">
+                      {loan.amount}
+                    </td>
+                    <td className="px-4 md:px-5 py-6 text-[15px] font-bold text-[#111827] whitespace-nowrap">
+                      {loan.finnauxLoanAmount ?? "-"}
+                    </td>
+                    <td className="px-4 md:px-5 py-6 text-[15px] font-bold text-[#111827] whitespace-nowrap">
+                      {loan.finnauxNetPayableAmount ?? "-"}
+                    </td>
+                    <td className="px-4 md:px-5 py-6 text-gray-600 font-medium whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <Calendar size={14} className="text-gray-300" />
-                        <span className="text-[14px]">{"-"}</span>
+                        <span className="text-[14px]">{loan.finnauxLoanDate}</span>
                       </div>
                     </td>
-                    <td className="px-8 py-6 text-right">
-                      <button
-                        onClick={() => openTab(REAPPLY_TAB)}
-                        className="inline-flex items-center gap-2 text-red-500 font-bold text-sm bg-red-50 hover:bg-red-500 hover:text-white px-5 py-2.5 rounded-xl transition-all shadow-sm active:scale-95 group/btn"
-                      >
-                        <span>Reapply</span>
-                        <ArrowUpRight
-                          size={14}
-                          className="group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 transition-transform"
-                        />
-                      </button>
+                    <td className="px-4 md:px-5 py-6 text-gray-600 font-medium whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <Calendar size={14} className="text-gray-300" />
+                        <span className="text-[14px]">{loan.finnauxDueDate}</span>
+                      </div>
                     </td>
                   </tr>
                 ))
               ) : (
                 <tr>
                   <td
-                    colSpan={4}
+                    colSpan={9}
                     className="px-8 py-12 text-center text-gray-500 font-medium"
                   >
                     No loan history found.
@@ -2356,11 +2608,10 @@ function DashboardContent() {
                   onClick={() => {
                     openTab(item.id);
                   }}
-                  className={`w-full flex items-center gap-4 px-6 py-4 rounded-2xl transition-all font-medium ${
-                    activeTab === item.id
-                      ? "bg-[#EF4444] text-white shadow-lg shadow-red-200"
-                      : "text-gray-500 hover:bg-gray-50 hover:text-gray-900"
-                  }`}
+                  className={`w-full flex items-center gap-4 px-6 py-4 rounded-2xl transition-all font-medium ${activeTab === item.id
+                    ? "bg-[#EF4444] text-white shadow-lg shadow-red-200"
+                    : "text-gray-500 hover:bg-gray-50 hover:text-gray-900"
+                    }`}
                 >
                   {item.icon}
                   <span className="text-[15px]">{item.name}</span>

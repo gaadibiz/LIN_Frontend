@@ -16,6 +16,7 @@ import { useAffiliate } from "@/hooks/useAffiliate"
 import { EligibilityForm, DocumentVerificationForm, PersonalDetailsForm } from "@/lib/signup-schemas"
 import { PersonalDetailsData } from "@/lib/types"
 import { apiClient } from "@/lib/api"
+import { isKycVerified } from "@/lib/digilocker"
 
 export const dynamic = "force-dynamic";
 
@@ -243,13 +244,11 @@ function ApplyNowContent() {
                             consentTwo: true
                         });
                     }
-                    // Check profile completeness (Name + PAN + Aadhaar required).
-                    // Aadhaar counts exactly like PAN: a profile missing it is NOT complete,
-                    // so the user is sent back through the form to supply and verify it.
+                    // Check profile completeness (Name + verified PAN + verified Aadhaar).
+                    // A number that is saved but not verified is NOT complete, so the user
+                    // is sent through the personal details form to verify it.
                     const hasName = !!(p.name && p.name.trim().split(/\s+/).length >= 2);
-                    const hasPan = !!(p.panVerification?.panNumber);
-                    const hasAadhaar = !!(p.aadhaarVerification?.aadhaarNumber);
-                    setIsProfileComplete(hasName && hasPan && hasAadhaar);
+                    setIsProfileComplete(hasName && isKycVerified(res));
 
                     updateFormData('basicDetails', {
                         loanAmount: 0,

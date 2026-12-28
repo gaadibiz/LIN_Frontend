@@ -20,6 +20,7 @@ import { formatAppNumber } from "@/lib/utils"
 import { REAPPLY_COOLDOWN_DAYS } from "@/lib/reapply-cooldown"
 import { getApplicationBlock, applicationBlockMessage } from "@/lib/application-gate"
 import { apiClient } from "@/lib/api"
+import { isKycVerified } from "@/lib/digilocker"
 import { toast } from "sonner"
 
 export const dynamic = "force-dynamic";
@@ -155,13 +156,10 @@ function SignupContent() {
           }
 
           // Complete profile -> should use login instead of signup.
-          // Aadhaar is required alongside PAN — a profile with a PAN but no verified
-          // Aadhaar is incomplete, and must continue through the form rather than be
-          // bounced to login with the Aadhaar never collected.
+          // Both Aadhaar and PAN must be verified, not just saved. Otherwise the profile is
+          // incomplete and must continue through the form rather than be bounced to login.
           const hasName = !!(p.name && p.name.trim().split(/\s+/).length >= 2);
-          const hasPan = !!(p.panVerification?.panNumber);
-          const hasAadhaar = !!(p.aadhaarVerification?.aadhaarNumber);
-          if (hasAadhaar && (p.isProfileComplete || (hasName && hasPan))) {
+          if (isKycVerified(res) && (p.isProfileComplete || hasName)) {
             toast.error('Your profile is already complete. Please login to apply.');
             apiClient.clearToken();
             router.push('/login');
