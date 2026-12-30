@@ -458,7 +458,7 @@ Please change your password after your first login.
                                                         <Input {...(partnerType === "dsa" ? dsaForm : bcForm).register("firmPan")} className="h-12 rounded-xl uppercase" />
                                                     </div>
                                                 </div>
-                                                <FileUpload onFileChange={() => { }} placeholder="Upload Business Proofs (Zip/PDF)" />
+                                                <FileUpload onFileChange={() => { }} placeholder="Upload Business Proofs (JPG, PNG or PDF)" />
                                             </TabsContent>
                                         </div>
                                     </Tabs>

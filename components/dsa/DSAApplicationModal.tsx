@@ -374,7 +374,7 @@ export function DSAApplicationModal({ isOpen, onClose }: DSAApplicationModalProp
                                             <div className="space-y-2">
                                                 <Label>Upload PAN Card Image</Label>
                                                 <FileUpload
-                                                    accept="image/*,application/pdf"
+                                                    accept=".jpg,.jpeg,.png,.pdf"
                                                     onFileChange={(file) => {
                                                         if (file) {
                                                             step2Form.setValue("panPhoto", file as any, { shouldValidate: true });

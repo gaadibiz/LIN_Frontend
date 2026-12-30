@@ -498,12 +498,13 @@ class ApiClient {
   // outcome — our own callback page. Sent only when we have one (never on the server),
   // so a backend that ignores the field still sees the body it expects.
   // Only the numbers still to be verified are passed; an already verified one is left out.
-  async requestDigilocker(aadhaarNumber?: string, redirectUrl?: string, panNumber?: string): Promise<ApiResponse> {
+  async requestDigilocker(aadhaarNumber?: string, redirectUrl?: string, panNumber?: string, panName?: string): Promise<ApiResponse> {
     return this.request<ApiResponse>('/api/auth/aadhaar/request-digilocker', {
       method: 'POST',
       body: JSON.stringify({
         ...(aadhaarNumber ? { aadhaarNumber } : {}),
         ...(panNumber ? { panNumber } : {}),
+        ...(panName ? { panName } : {}),
         ...(redirectUrl ? { redirectUrl } : {}),
       }),
     });

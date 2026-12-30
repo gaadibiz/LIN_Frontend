@@ -10,11 +10,14 @@ import { getClientIp } from '@/lib/getClientIP';
 import { assertCanApply, isApplicationBlockedError } from '@/lib/application-gate';
 import { assertKycVerified, KycNotVerifiedError } from '@/lib/kyc-gate';
 import { hasNoApplications } from '@/lib/saved-profile';
+import { DocumentUploadError, uploadApplicationDocuments } from '@/lib/application-documents';
 
 interface UseSignupReturn {
   currentStep: number;
   formData: SignupFormData;
   isLoading: boolean;
+  /** What the final submit is doing right now, for the loader. Null when not submitting. */
+  submitStage: string | null;
   error: string | null;
   applicationId: number | null;
   applicationCreatedAt: string | null;
@@ -25,8 +28,6 @@ interface UseSignupReturn {
 }
 
 // Raised when the KYC API is about to be called without a validated Aadhaar.
-// Kept distinct from ordinary sync errors so the non-blocking catch around
-// createApplication re-throws it instead of swallowing it.
 class AadhaarRequiredError extends Error {
   constructor(message: string) {
     super(message);
@@ -84,6 +85,7 @@ export function useSignup(): UseSignupReturn {
   const [currentStep, setCurrentStep] = useState(1);
   const [formData, setFormData] = useState<SignupFormData>(initialFormData);
   const [isLoading, setIsLoading] = useState(false);
+  const [submitStage, setSubmitStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applicationId, setApplicationId] = useState<number | null>(null);
   const [applicationCreatedAt, setApplicationCreatedAt] = useState<string | null>(null);
@@ -162,6 +164,7 @@ export function useSignup(): UseSignupReturn {
         if (!basicDetails.companyName) companyName = "Self";
       }
 
+      setSubmitStage("Finalising your application...");
       const response = await apiClient.submitKYC({
         companyName,
         companyAddress: basicDetails.companyAddress || basicDetails.city || "Not Provided",
@@ -183,6 +186,10 @@ export function useSignup(): UseSignupReturn {
         aadhaarNumber: cleanAadhaar,
         submitted: true,
       });
+      // A 200 can still carry a refusal.
+      if (response?.success === false) {
+        throw new Error(response.message || 'Your application could not be submitted. Please try again.');
+      }
 
       const application = (response as any)?.data?.application;
       if (application) {
@@ -272,6 +279,7 @@ export function useSignup(): UseSignupReturn {
           }
 
         case 2:
+          setSubmitStage("Checking your details...");
           // === STAGE 0a: may this user apply at all? ===
           // Ahead of the PAN gate because it must not register a user or push a lead for
           // someone who is not allowed to apply yet.
@@ -316,42 +324,21 @@ export function useSignup(): UseSignupReturn {
           // never reach the DB carrying submitted: true with the Aadhaar missing.
           const verifiedAadhaar2 = await verifyAndSaveAadhaar(data.aadhaarNumber);
 
-          // === STAGE 3: Create the application (final submit of the signup flow) ===
-          try {
-            await createApplication(
-              withCurrentAddress(formData.basicDetails, data),
-              verifiedAadhaar2,
-            );
-          } catch (kycErr) {
-            // A blocked application, or an unverified Aadhaar or PAN, is a hard stop — unlike the
-            // sync failures this swallows.
-            if (isApplicationBlockedError(kycErr)) throw kycErr;
-            if (kycErr instanceof AadhaarRequiredError) throw kycErr;
-            if (kycErr instanceof KycNotVerifiedError) throw kycErr;
-            console.error("KYC Sync Error (Non-blocking): ", kycErr);
-          }
+          // === STAGE 3: Upload the documents: Aadhaar, PAN, then salary slip and statement ===
+          await uploadApplicationDocuments({
+            aadhaar: data.aadhaarImage,
+            pan: data.panImage,
+            salarySlip: data.salarySlipImage,
+            bankStatement: data.bankStatementImage,
+          }, setSubmitStage);
 
-          // === STAGE 4: Submit Documents (For 3-Step Flow) ===
-          // Upload PAN separately
-          if (data.panImage && data.panImage instanceof File && data.panImage.size > 0) {
-            await apiClient.uploadDocument('PAN', data.panImage);
-          }
-
-          // Upload Aadhaar separately  
-          if (data.aadhaarImage && data.aadhaarImage instanceof File && data.aadhaarImage.size > 0) {
-            await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
-          }
-
-          // Upload Salary & Bank Statement via bulk endpoint
-          const documentFormData = new FormData();
-          let hasBulkDocs = false;
-
-          if (data.salarySlipImage && data.salarySlipImage instanceof File && data.salarySlipImage.size > 0) { documentFormData.append('salarySlips', data.salarySlipImage); hasBulkDocs = true; }
-          if (data.bankStatementImage && data.bankStatementImage instanceof File && data.bankStatementImage.size > 0) { documentFormData.append('bankStatements', data.bankStatementImage); hasBulkDocs = true; }
-
-          if (hasBulkDocs) {
-            await apiClient.submitDocuments(documentFormData);
-          }
+          // === STAGE 4: Create the application (final submit of the signup flow) ===
+          // Only reached once every document is in. A failure here is shown to the user:
+          // without this call there is no application.
+          await createApplication(
+            withCurrentAddress(formData.basicDetails, data),
+            verifiedAadhaar2,
+          );
 
           return true;
 
@@ -368,28 +355,29 @@ export function useSignup(): UseSignupReturn {
           return true;
 
         case 4:
+          setSubmitStage("Checking your details...");
           // Nothing is uploaded for an applicant who is not allowed to apply.
           await assertCanApply();
           await assertKycVerified();
 
           // Submit documents (salary slips and bank statements) (Used by apply-now flow)
-          const documentFormDataSeparate = new FormData();
-
-          if (data.payslipFile && data.payslipFile instanceof File && data.payslipFile.size > 0) {
-            documentFormDataSeparate.append('salarySlips', data.payslipFile);
-          }
-
           if (!data.bankStatementFile || !(data.bankStatementFile instanceof File) || data.bankStatementFile.size === 0) {
             throw new Error('Please upload your bank statement');
           }
-          documentFormDataSeparate.append('bankStatements', data.bankStatementFile);
 
           // Aadhaar first: the KYC API is not called at all unless it validates.
           const verifiedAadhaar4 = await verifyAndSaveAadhaar(
             formData.personalDetails?.aadhaarNumber,
           );
 
-          // Final step of the apply-now / dashboard flow: the bank statement is in hand, so
+          await uploadApplicationDocuments({
+            aadhaar: data.aadhaarImage,
+            pan: data.panImage,
+            salarySlip: data.payslipFile,
+            bankStatement: data.bankStatementFile,
+          }, setSubmitStage);
+
+          // Final step of the apply-now / dashboard flow: every document is uploaded, so
           // the application gets created and submitted in one go. `data` here is the
           // document upload, so the address comes from the personal details already saved
           // on the form — a no-op when this user never filled that block in.
@@ -397,7 +385,6 @@ export function useSignup(): UseSignupReturn {
             withCurrentAddress(formData.basicDetails, formData.personalDetails),
             verifiedAadhaar4,
           );
-          await apiClient.submitDocuments(documentFormDataSeparate);
           return true;
 
         case 5:
@@ -438,6 +425,7 @@ export function useSignup(): UseSignupReturn {
 
         
         case 7:
+          setSubmitStage("Checking your details...");
           // Application gate before the PAN gate — see case 2.
           await assertCanApply();
           await assertKycVerified();
@@ -472,21 +460,18 @@ export function useSignup(): UseSignupReturn {
           // failure, so no application is filed without the Aadhaar landing in the DB.
           const verifiedAadhaar7 = await verifyAndSaveAadhaar(data.aadhaarNumber);
 
-          // Create the application — the profile is in place and the form is complete
+          await uploadApplicationDocuments({
+            aadhaar: data.aadhaarImage,
+            pan: data.panImage,
+            salarySlip: data.salarySlipImage,
+            bankStatement: data.bankStatementImage,
+          }, setSubmitStage);
+
+          // Create the application — the profile and every document are in place
           await createApplication(
             withCurrentAddress(formData.basicDetails, data),
             verifiedAadhaar7,
           );
-
-          // Upload Documents
-          if (data.panImage && data.panImage instanceof File) await apiClient.uploadDocument('PAN', data.panImage);
-          if (data.aadhaarImage && data.aadhaarImage instanceof File) await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
-
-          const documentFormData7 = new FormData();
-          let hasBulkDocs7 = false;
-          if (data.salarySlipImage && data.salarySlipImage instanceof File) { documentFormData7.append('salarySlips', data.salarySlipImage); hasBulkDocs7 = true; }
-          if (data.bankStatementImage && data.bankStatementImage instanceof File) { documentFormData7.append('bankStatements', data.bankStatementImage); hasBulkDocs7 = true; }
-          if (hasBulkDocs7) await apiClient.submitDocuments(documentFormData7);
 
           return true;
 
@@ -506,8 +491,8 @@ export function useSignup(): UseSignupReturn {
         setTimeout(() => {
           router.push('/login');
         }, 1500);
-      } else if (err instanceof KycNotVerifiedError) {
-        // Before the PAN branch, which would call this a PAN conflict.
+      } else if (err instanceof KycNotVerifiedError || err instanceof DocumentUploadError) {
+        // Before the PAN branch, which would call these a PAN conflict.
         finalErrorMsg = errorMsg;
         toast.error(finalErrorMsg);
       } else if (lowerError.includes('aadhaar')) {
@@ -515,7 +500,7 @@ export function useSignup(): UseSignupReturn {
         // to contain "pan" must not be reported to the user as a PAN conflict.
         finalErrorMsg = errorMsg;
         toast.error(finalErrorMsg);
-      } else if (lowerError.includes('pan') || lowerError.includes('another account')) {
+      } else if (/\bpan\b/.test(lowerError) || lowerError.includes('another account')) {
         // PAN conflict — show message but don't redirect
         finalErrorMsg = 'This PAN number is already registered with another account.';
         toast.error(finalErrorMsg);
@@ -530,6 +515,7 @@ export function useSignup(): UseSignupReturn {
       return false;
     } finally {
       setIsLoading(false);
+      setSubmitStage(null);
     }
   }, [formData]);
 
@@ -544,6 +530,7 @@ export function useSignup(): UseSignupReturn {
     currentStep,
     formData,
     isLoading,
+    submitStage,
     error,
     applicationId,
     applicationCreatedAt,

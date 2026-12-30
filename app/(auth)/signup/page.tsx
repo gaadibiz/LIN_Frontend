@@ -5,6 +5,7 @@ import { useSignup } from "@/hooks/useSignup"
 import { useScrollToTop } from "@/hooks/useScrollToTop"
 import { Step0EligibilityCheck } from "@/components/signup/Step0EligibilityCheck"
 import { Step1PhoneVerification } from "@/components/signup/Step1PhoneVerification"
+import { SubmittingOverlay } from "@/components/signup/SubmittingOverlay"
 import { Step2PersonalDetails } from "@/components/signup/Step2PersonalDetails"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useAffiliate } from "@/hooks/useAffiliate"
@@ -73,6 +74,7 @@ function SignupContent() {
     currentStep, // 1 to 5
     formData,
     isLoading,
+    submitStage,
     error,
     applicationId,
     setCurrentStep,
@@ -432,6 +434,7 @@ function SignupContent() {
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col py-10 px-4 items-center justify-center font-sans tracking-wide">
+      <SubmittingOverlay stage={submitStage} />
       <div className="mb-6">
         <Image src="/lin-logo.png" alt="LoanInNeed Logo" width={180} height={60} className="object-contain" />
       </div>

@@ -5,6 +5,7 @@ import {
   MIN_ELIGIBLE_AGE,
   MAX_ELIGIBLE_AGE,
 } from "@/lib/utils";
+import { DOCUMENT_MIME_TYPES } from "@/lib/document-files";
 
 const MAX_5MB = 5 * 1024 * 1024;
 const MAX_2MB = 2 * 1024 * 1024;
@@ -288,8 +289,8 @@ export const documentVerificationSchema = z.object({
     .instanceof(File)
     .refine((file) => file.size > 0, "Please upload your salary slip")
     .refine(
-      (file) => ["application/pdf"].includes(file.type),
-      "Must be a PDF file",
+      (file) => DOCUMENT_MIME_TYPES.includes(file.type),
+      "Must be a JPG, PNG or PDF file",
     )
     .refine((file) => file.size <= MAX_5MB, "File size must be ≤ 5MB"),
 
@@ -311,8 +312,8 @@ export const documentVerificationSchemaOptionalPayslip = z.object({
   payslipFile: z
     .instanceof(File)
     .refine(
-      (file) => file.size === 0 || ["application/pdf"].includes(file.type),
-      "Must be a PDF file",
+      (file) => file.size === 0 || DOCUMENT_MIME_TYPES.includes(file.type),
+      "Must be a JPG, PNG or PDF file",
     )
     .refine(
       (file) => file.size === 0 || file.size <= MAX_5MB,

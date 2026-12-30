@@ -16,6 +16,7 @@ import {
   IN_PROCESS_LABEL,
   type ApplicationBlock,
 } from "@/lib/application-gate";
+import { SubmittingOverlay } from "@/components/signup/SubmittingOverlay";
 import { ApplicationBlockedNotice } from "@/components/signup/ApplicationBlockedNotice";
 import { EligibilityNotice } from "@/components/dashboard/EligibilityNotice";
 import { InternalIssueNotice } from "@/components/dashboard/InternalIssueNotice";
@@ -73,6 +74,8 @@ import {
   describeFailure,
   describeMissingPan,
   fetchDigilockerSession,
+  isValidPanName,
+  normalisePanName,
   openConsentPopup,
   readAadhaarProfile,
   readAadhaarStatus,
@@ -84,6 +87,7 @@ import {
   type DigilockerStatus,
   type AadhaarProfile,
   PAN_ALREADY_REGISTERED,
+  PAN_NAME_ERROR,
 } from "@/lib/digilocker";
 
 export const dynamic = "force-dynamic";
@@ -178,6 +182,7 @@ function ReloanFlow({
     currentStep,
     formData,
     isLoading,
+    submitStage,
     error,
     applicationId,
     setCurrentStep,
@@ -199,6 +204,8 @@ function ReloanFlow({
     React.useState<ApplicationBlock | null>(null);
   const [blockedAadhaar, setBlockedAadhaar] = React.useState<string>("");
   const [internalIssue, setInternalIssue] = React.useState<boolean>(false);
+  // Until the profile answers we don't know whether to show the form or a notice.
+  const [isLoadingProfile, setIsLoadingProfile] = React.useState(true);
 
   // Scroll to top when the step changes or when the success/rejection screen appears
   useScrollToTop([
@@ -264,6 +271,8 @@ function ReloanFlow({
         }
       } catch (e) {
         console.error("Failed to load profile for reloan", e);
+      } finally {
+        setIsLoadingProfile(false);
       }
     };
     fetchProfile();
@@ -384,32 +393,9 @@ function ReloanFlow({
     try {
       updateFormData("documentVerification", data);
 
-      // Upload individual docs (PAN, Aadhaar) if present — mirrors apply-now flow
-      try {
-        const { apiClient } = await import("@/lib/api");
-        if (
-          data.panImage &&
-          data.panImage instanceof File &&
-          data.panImage.size > 0
-        ) {
-          await apiClient.uploadDocument("PAN", data.panImage);
-        }
-        if (
-          data.aadhaarImage &&
-          data.aadhaarImage instanceof File &&
-          data.aadhaarImage.size > 0
-        ) {
-          await apiClient.uploadDocument("AADHAAR", data.aadhaarImage);
-        }
-      } catch (docErr) {
-        console.error("Individual doc upload error (non-blocking):", docErr);
-      }
-
       const success = await submitStep(4, data);
       if (success) {
         setApplicationSubmitted(true);
-      } else {
-        alert("Failed to save documents. Please try again.");
       }
     } finally {
       setIsSubmittingDoc(false);
@@ -450,8 +436,21 @@ function ReloanFlow({
     );
   }
 
+  if (isLoadingProfile) {
+    return (
+      <div
+        role="status"
+        aria-label="Loading"
+        className="bg-white rounded-3xl border border-gray-100 p-8 min-h-[400px] flex items-center justify-center shadow-[0_8px_30px_rgb(0,0,0,0.04)]"
+      >
+        <Loader2 className="w-10 h-10 text-red-600 animate-spin" />
+      </div>
+    );
+  }
+
   return (
     <div className="bg-white rounded-3xl border border-gray-100 p-8 shadow-[0_8px_30px_rgb(0,0,0,0.04)]">
+      <SubmittingOverlay stage={submitStage} />
       <div className="mb-8">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-xl font-bold text-red-600">
@@ -683,6 +682,8 @@ function DashboardContent() {
   // PAN, verified in the same DigiLocker consent. An unverified one can be typed straight
   // away, because it is sent along with the Aadhaar when DigiLocker is opened.
   const [userPan, setUserPan] = React.useState("");
+  // Name as printed on the PAN card. Only sent with the DigiLocker request.
+  const [userPanName, setUserPanName] = React.useState("");
   const [isPanVerified, setIsPanVerified] = React.useState(false);
   const [panIssue, setPanIssue] = React.useState<string | null>(null);
   // Why each saved document is not verified, from the profile. panIssue is the last attempt's.
@@ -690,8 +691,12 @@ function DashboardContent() {
   const [aadhaarIssue, setAadhaarIssue] = React.useState<string | null>(null);
   const isAadhaarVerified = aadhaarDigilockerStatus === "CONSENT_COMPLETED";
   const canEnterPan = !isPanVerified && !isRequestingDigilocker;
+  // Not needed once the PAN is verified, as neither is sent again.
+  const hasValidPanName = isPanVerified || isValidPanName(userPanName);
   const canOpenDigilocker =
-    userAadhaar.replace(/\D/g, "").length === 12 && PAN_PATTERN.test(userPan);
+    userAadhaar.replace(/\D/g, "").length === 12 &&
+    PAN_PATTERN.test(userPan) &&
+    hasValidPanName;
   const unverifiedDetails = [
     !isAadhaarVerified && "Aadhaar",
     !isPanVerified && "PAN",
@@ -785,6 +790,10 @@ function DashboardContent() {
       toast.error("Please enter a valid PAN number.");
       return;
     }
+    if (!hasValidPanName) {
+      toast.error(PAN_NAME_ERROR);
+      return;
+    }
 
     const popup = openConsentPopup();
     digilockerPopupRef.current = popup;
@@ -798,7 +807,7 @@ function DashboardContent() {
       const { session, error } = await fetchDigilockerSession(digits, pan, {
         aadhaar: isAadhaarVerified,
         pan: isPanVerified,
-      });
+      }, normalisePanName(userPanName));
       if (!session) {
         popup?.close();
         digilockerPopupRef.current = null;
@@ -1561,6 +1570,36 @@ function DashboardContent() {
         )}
       </div>
 
+      {!isPanVerified && (
+        <div className="space-y-2.5">
+          <label
+            htmlFor="dashboard-pan-name"
+            className="text-[15px] font-medium text-[#111827] block px-1"
+          >
+            Name on PAN
+          </label>
+          <input
+            id="dashboard-pan-name"
+            type="text"
+            value={userPanName}
+            onChange={(e) => setUserPanName(e.target.value.toUpperCase())}
+            maxLength={100}
+            autoComplete="off"
+            placeholder="Enter your name as printed on your PAN card"
+            className={`w-full rounded-2xl px-6 py-4 font-medium outline-none transition-all ${canEnterPan
+              ? "bg-white border border-gray-300 text-gray-900 focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              : "bg-[#F3F4F6] border-none text-gray-500 cursor-default"
+              }`}
+            readOnly={!canEnterPan}
+          />
+          {userPanName && !hasValidPanName && (
+            <p className="text-red-500 text-xs mt-1 px-1 font-medium">
+              {PAN_NAME_ERROR}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* One DigiLocker consent covers whichever of the two is still unverified */}
       {(!isAadhaarVerified || !isPanVerified) && (
         <div className="md:col-span-2 space-y-2">
@@ -1585,7 +1624,7 @@ function DashboardContent() {
           <p className="text-gray-500 text-xs px-1 font-medium">
             {canOpenDigilocker
               ? `Select ${unverifiedDetails} on the DigiLocker consent screen.`
-              : "Enter your 12-digit Aadhaar number and a valid PAN to continue."}
+              : "Enter your 12-digit Aadhaar number, a valid PAN and the name on it to continue."}
           </p>
         </div>
       )}
