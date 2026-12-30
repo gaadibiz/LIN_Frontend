@@ -310,8 +310,7 @@ export const readRedirectOrigin = (url: string): string | null => {
 // verified:false, so the flag — not the row, and not the number — is the signal.
 
 export interface AadhaarProfile {
-  // Only ever built from a record the backend has marked verified, or one whose
-  // e-Aadhaar it has actually fetched — see readAadhaarProfile.
+  // Only ever built from a record the backend has marked verified — see readAadhaarProfile.
   aadhaarNumber: string;
   // Optional: the backend may write the number before, or without, the name. The number
   // is what proves consent went through, so it alone decides success — the name is only
@@ -362,49 +361,16 @@ const locateVerification = (
   return { profile: asRecord(root.profile), verification: {} };
 };
 
-/**
- * Evidence that DigiLocker actually handed the e-Aadhaar over for this person.
- *
- * Needed because the backend does not currently flip `verified` — it fetches the
- * e-Aadhaar, writes the whole record (name, dob, gender, address, photo, and the
- * `eAadhaarFetchedAt` timestamp) and leaves the flag sitting at false. Waiting on a flag
- * that never turns true fails every verification, even the ones that worked.
- *
- * So the fetch itself is accepted as proof. This is NOT the old mistake of trusting the
- * row: the row is created the moment request-digilocker is called, and at that point it
- * holds the aadhaarNumber and nothing else. The fields read here cannot exist until
- * DigiLocker has actually answered, so their presence means consent went through.
- *
- * `eAadhaarFetchedAt` is the field that says so outright; a name together with a date of
- * birth is the fallback for a backend that stores the record without that timestamp.
- * Only the verification record is read — never the profile, whose name and dob the
- * customer may have typed in themselves.
- */
 const readFetchedAt = (verification: Record<string, unknown>): string | null =>
   asNonEmptyString(verification.eAadhaarFetchedAt) ||
   asNonEmptyString(verification.eaadhaarFetchedAt) ||
   asNonEmptyString(verification.e_aadhaar_fetched_at) ||
   asNonEmptyString(verification.fetchedAt);
 
-const readFetchEvidence = (verification: Record<string, unknown>): string | null => {
-  const fetchedAt = readFetchedAt(verification);
-  if (fetchedAt) return `eAadhaarFetchedAt=${fetchedAt}`;
-
-  const name =
-    asNonEmptyString(verification.name) ||
-    asNonEmptyString(verification.aadhaarName) ||
-    asNonEmptyString(verification.nameAsPerAadhaar);
-  const dob = asNonEmptyString(verification.dob);
-  if (name && dob) return 'name+dob returned by DigiLocker';
-
-  return null;
-};
-
 /**
  * Pulls Aadhaar details out of a complete-profile response.
  *
- * Success is `verified === true`, or — while the backend leaves that flag alone — proof
- * that the e-Aadhaar was actually fetched. See readFetchEvidence for why that is safe.
+ * Success is `verified === true` on the record, and nothing else.
  *
  * The aadhaarNumber on its own is NOT a success signal: the backend creates the
  * aadhaarVerification row the moment request-digilocker is called, with the number
@@ -621,17 +587,8 @@ export const readAadhaarProfile = (
     verification.verified === true || String(verification.verified).toLowerCase() === 'true';
 
   if (!isVerified) {
-    const evidence = readFetchEvidence(verification);
-    if (!evidence) {
-      traceWait('the aadhaar row exists but nothing has been fetched yet — consent not finished');
-      return null;
-    }
-    // Worth shouting about: the backend has a record it never marked verified. The day it
-    // starts setting the flag this branch goes quiet on its own and nothing else changes.
-    trace(
-      'the backend never set verified=true, but the e-Aadhaar WAS fetched — accepting that as proof',
-      evidence,
-    );
+    traceWait('the aadhaar record is not marked verified yet — still waiting');
+    return null;
   }
 
   const pan = readPan(res);
@@ -676,6 +633,20 @@ export const readAadhaarProfile = (
   };
 };
 
+export type KycDocument = 'Aadhaar' | 'PAN';
+
+/**
+ * The documents whose own record is not marked verified. Deliberately stricter than the
+ * status readers above: DigiLocker's record is never accepted in place of a missing one.
+ */
+export const getUnverifiedDocuments = (res: unknown): KycDocument[] => {
+  const { profile, verification } = locateVerification(res);
+  const unverified: KycDocument[] = [];
+  if (!isTrue(verification.verified)) unverified.push('Aadhaar');
+  if (!isTrue(asRecord(profile.panVerification).verified)) unverified.push('PAN');
+  return unverified;
+};
+
 /**
  * Are both the Aadhaar and the PAN on this complete-profile response verified?
  *
@@ -683,7 +654,7 @@ export const readAadhaarProfile = (
  * DigiLocker is requested. Finishing the consent screen proves nothing either.
  */
 export const isKycVerified = (res: unknown): boolean =>
-  readAadhaarStatus(res).verified && readPanStatus(res).verified;
+  getUnverifiedDocuments(res).length === 0;
 
 /**
  * DigiLocker's date of birth, as the form's YYYY-MM-DD.
