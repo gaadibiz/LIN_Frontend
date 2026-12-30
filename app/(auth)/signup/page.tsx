@@ -19,7 +19,8 @@ import Image from "next/image"
 import { Loader2, CheckCircle2, Calendar, FileX2, Check, ClipboardList, Clock, IndianRupee, MessageCircle, Bookmark } from "lucide-react"
 import { formatAppNumber } from "@/lib/utils"
 import { REAPPLY_COOLDOWN_DAYS } from "@/lib/reapply-cooldown"
-import { getApplicationBlock, applicationBlockMessage } from "@/lib/application-gate"
+import { getApplicationBlock } from "@/lib/application-gate"
+import { ApplicationBlockedNotice } from "@/components/signup/ApplicationBlockedNotice"
 import { apiClient } from "@/lib/api"
 import { isKycVerified } from "@/lib/digilocker"
 import { hasNoApplications } from "@/lib/saved-profile"
@@ -76,6 +77,8 @@ function SignupContent() {
     isLoading,
     submitStage,
     error,
+    blockedApplication,
+    setBlockedApplication,
     applicationId,
     setCurrentStep,
     updateFormData,
@@ -87,6 +90,8 @@ function SignupContent() {
   const [eligibilityStatus, setEligibilityStatus] = useState<'pending' | 'eligible' | 'rejected'>('pending')
   const [isCheckingEligibility, setIsCheckingEligibility] = useState(false)
   const [registrationSuccessful, setRegistrationSuccessful] = useState(false)
+  // A saved login decides which step to show, so nothing is shown until it is read.
+  const [isCheckingSession, setIsCheckingSession] = useState(false)
 
   // Step changes are handled inside useSignup; this covers the success/rejection screens
   useScrollToTop([eligibilityStatus, registrationSuccessful])
@@ -143,8 +148,9 @@ function SignupContent() {
     }
 
     // Verify application gate & profile status if an auth token exists.
-    // If blocked or profile is complete, clear token and redirect to /login immediately.
+    // If blocked, show the notice in step 2. If the profile is complete, redirect to /login.
     if (hasToken) {
+      setIsCheckingSession(true);
       apiClient.getCompleteProfile().then((res) => {
         if (res && res.profile) {
           const p = res.profile as any;
@@ -152,9 +158,13 @@ function SignupContent() {
           // In process, or rejected inside the 30-day window -> blocked from new application
           const block = getApplicationBlock(p.loanApplications);
           if (block) {
-            toast.error(applicationBlockMessage(block));
+            setBlockedApplication({
+              block,
+              aadhaarNumber: p.aadhaarVerification?.aadhaarNumber || "",
+            });
             apiClient.clearToken();
-            router.push('/login');
+            setCurrentStep(2);
+            setIsCheckingSession(false);
             return;
           }
 
@@ -172,6 +182,7 @@ function SignupContent() {
 
           // Unblocked, incomplete user -> advance to Step 2
           setCurrentStep(2);
+          setIsCheckingSession(false);
 
           if (p.phone) {
             updateFormData('phoneVerification', {
@@ -193,11 +204,13 @@ function SignupContent() {
         } else {
           apiClient.clearToken();
           setCurrentStep(1);
+          setIsCheckingSession(false);
         }
       }).catch((e) => {
         console.error("Failed to load user profile in signup:", e);
         apiClient.clearToken();
         setCurrentStep(1);
+        setIsCheckingSession(false);
       });
     }
   }, [searchParams]);
@@ -320,6 +333,7 @@ function SignupContent() {
 
   // Current Step UI Data
   const getSubTitle = () => {
+    if (blockedApplication) return "Your mobile number is verified"
     if (currentStep === 1) return "Quick & Easy Application"
     if (currentStep === 2) return "Almost There! Just a Few Details Left"
     return "You're almost there! Please fill in your details to get final approval."
@@ -579,7 +593,16 @@ function SignupContent() {
 
             {/* Content Area */}
             <div className="min-h-[400px]">
-              {eligibilityStatus === 'rejected' ? (
+              {isCheckingSession ? (
+                <div role="status" aria-label="Loading" className="min-h-[400px] flex items-center justify-center">
+                  <Loader2 className="w-10 h-10 text-red-600 animate-spin" />
+                </div>
+              ) : blockedApplication ? (
+                <ApplicationBlockedNotice
+                  block={blockedApplication.block}
+                  aadhaarNumber={blockedApplication.aadhaarNumber}
+                />
+              ) : eligibilityStatus === 'rejected' ? (
                 <div className="w-full py-8 flex flex-col items-center">
                   <div className="w-48 h-48 bg-[#f5f3ff] rounded-full flex items-center justify-center mb-8 relative border-4 border-white shadow-sm">
                     <FileX2 className="w-20 h-20 text-[#c2bdf1]" />
@@ -673,7 +696,7 @@ function SignupContent() {
             </div>
 
             {/* Bottom Badges */}
-            {eligibilityStatus !== 'rejected' && getBottomTrustBadges()}
+            {eligibilityStatus !== 'rejected' && !blockedApplication && !isCheckingSession && getBottomTrustBadges()}
           </>
         )}
       </div>

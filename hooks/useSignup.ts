@@ -7,10 +7,21 @@ import { apiClient } from '@/lib/api';
 import { SignupFormData } from '@/lib/signup-schemas';
 import { submitLeadToKylas } from '@/lib/kylas';
 import { getClientIp } from '@/lib/getClientIP';
-import { assertCanApply, isApplicationBlockedError } from '@/lib/application-gate';
+import {
+  assertCanApply,
+  getApplicationBlockForCurrentUser,
+  isApplicationBlockedError,
+  type ApplicationBlock,
+} from '@/lib/application-gate';
 import { assertKycVerified, KycNotVerifiedError } from '@/lib/kyc-gate';
 import { hasNoApplications } from '@/lib/saved-profile';
 import { DocumentUploadError, uploadApplicationDocuments } from '@/lib/application-documents';
+
+/** Why this user may not apply, and the Aadhaar their application number is built from. */
+export interface BlockedApplication {
+  block: ApplicationBlock;
+  aadhaarNumber: string;
+}
 
 interface UseSignupReturn {
   currentStep: number;
@@ -19,6 +30,9 @@ interface UseSignupReturn {
   /** What the final submit is doing right now, for the loader. Null when not submitting. */
   submitStage: string | null;
   error: string | null;
+  /** Set when the user may not apply. The page shows a notice in place of the form. */
+  blockedApplication: BlockedApplication | null;
+  setBlockedApplication: (blocked: BlockedApplication | null) => void;
   applicationId: number | null;
   applicationCreatedAt: string | null;
   setCurrentStep: (step: number) => void;
@@ -87,6 +101,7 @@ export function useSignup(): UseSignupReturn {
   const [isLoading, setIsLoading] = useState(false);
   const [submitStage, setSubmitStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [blockedApplication, setBlockedApplication] = useState<BlockedApplication | null>(null);
   const [applicationId, setApplicationId] = useState<number | null>(null);
   const [applicationCreatedAt, setApplicationCreatedAt] = useState<string | null>(null);
   const router = useRouter();
@@ -252,7 +267,19 @@ export function useSignup(): UseSignupReturn {
             // Same-number gate: the token now identifies the account behind this phone
             // number, so someone whose case is still in process — or who was rejected
             // inside the cooldown — is stopped here, before refilling the whole form.
-            await assertCanApply();
+            // Their number did verify, so they move on to step 2, which shows the notice.
+            const block = await getApplicationBlockForCurrentUser();
+            if (block) {
+              const res = await apiClient.getCompleteProfile().catch(() => null);
+              setBlockedApplication({
+                block,
+                aadhaarNumber: (res as any)?.profile?.aadhaarVerification?.aadhaarNumber || '',
+              });
+              // So a refresh starts again at step 1, where another number can be entered.
+              apiClient.clearToken();
+              setCurrentStep(2);
+              return false;
+            }
 
             // Smart routing: complete users go to login, incomplete users continue signup.
             // So do complete users who never filed an application — the dashboard would turn
@@ -532,6 +559,8 @@ export function useSignup(): UseSignupReturn {
     isLoading,
     submitStage,
     error,
+    blockedApplication,
+    setBlockedApplication,
     applicationId,
     applicationCreatedAt,
     setCurrentStep,
