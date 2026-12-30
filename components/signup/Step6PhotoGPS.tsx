@@ -130,7 +130,7 @@ export function Step6PhotoGPS({
             Upload your recent photo *
           </label>
           <FileUpload
-            accept="image/*"
+            accept="image/png,image/jpeg"
             placeholder="Click to upload or take photo"
             onFileChange={handleFileChange}
           />

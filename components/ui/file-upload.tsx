@@ -2,6 +2,8 @@
 
 import * as React from "react"
 import { UploadIcon } from "lucide-react"
+import { toast } from "sonner"
+import { DOCUMENT_ACCEPT, getDocumentFileError } from "@/lib/document-files"
 import { cn } from "@/lib/utils"
 
 interface FileUploadProps extends React.InputHTMLAttributes<HTMLInputElement> {
@@ -12,8 +14,9 @@ interface FileUploadProps extends React.InputHTMLAttributes<HTMLInputElement> {
 }
 
 const FileUpload = React.forwardRef<HTMLInputElement, FileUploadProps>(
-  ({ className, onFileChange, accept, placeholder = "Click to upload", file, ...props }, ref) => {
+  ({ className, onFileChange, accept = DOCUMENT_ACCEPT, placeholder = "Click to upload", file, ...props }, ref) => {
     const [fileName, setFileName] = React.useState<string>("")
+    const latestSelection = React.useRef(0)
 
     React.useEffect(() => {
       if (file && file.size > 0) {
@@ -23,9 +26,22 @@ const FileUpload = React.forwardRef<HTMLInputElement, FileUploadProps>(
       }
     }, [file])
 
-    const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFile = event.target.files?.[0] || null
       event.target.value = ""
+
+      // Checking is async, so ignore the result if another file was chosen meanwhile.
+      const selection = ++latestSelection.current
+      if (selectedFile) {
+        const error = await getDocumentFileError(selectedFile, accept)
+        if (selection !== latestSelection.current) return
+        if (error) {
+          // Any file chosen earlier stays in place.
+          toast.error(error)
+          return
+        }
+      }
+
       setFileName(selectedFile && selectedFile.size > 0 ? selectedFile.name : "")
       onFileChange?.(selectedFile)
     }

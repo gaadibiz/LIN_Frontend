@@ -6,6 +6,7 @@ import { useSignup } from "@/hooks/useSignup"
 import { useScrollToTop } from "@/hooks/useScrollToTop"
 import { Step0EligibilityCheck } from "@/components/signup/Step0EligibilityCheck"
 import { Step4DocumentVerification } from "@/components/signup/Step4DocumentVerification"
+import { SubmittingOverlay } from "@/components/signup/SubmittingOverlay"
 import { Step2PersonalDetails } from "@/components/signup/Step2PersonalDetails"
 import { Button } from "@/components/ui/button"
 import Link from "next/link"
@@ -45,6 +46,7 @@ function ApplyNowContent() {
         currentStep,
         formData,
         isLoading,
+        submitStage,
         error,
         applicationId,
         applicationCreatedAt,
@@ -65,6 +67,8 @@ function ApplyNowContent() {
     // is less than 30 days old.
     const [applicationBlock, setApplicationBlock] = useState<ApplicationBlock | null>(null)
     const [blockedAadhaar, setBlockedAadhaar] = useState<string>("")
+    // Until the profile answers we don't know whether to show the form or the notice.
+    const [isLoadingProfile, setIsLoadingProfile] = useState<boolean>(true)
 
     // Scroll to top on every screen change in the apply flow: step changes,
     // personal-details -> documents swap, success screen, and rejection screen
@@ -179,8 +183,6 @@ function ApplyNowContent() {
         if (success) {
             setIsProfileComplete(true)
             setApplicationSubmitted(true)
-        } else {
-            alert("Failed to save personal details. Please try again.")
         }
     }
 
@@ -188,22 +190,6 @@ function ApplyNowContent() {
         setIsSubmittingDoc(true)
         try {
             updateFormData('documentVerification', data)
-
-            if (data.panImage && data.panImage instanceof File) {
-                try {
-                    await apiClient.uploadDocument('PAN', data.panImage);
-                } catch (err) {
-                    console.error("Failed to upload PAN:", err);
-                }
-            }
-
-            if (data.aadhaarImage && data.aadhaarImage instanceof File) {
-                try {
-                    await apiClient.uploadDocument('AADHAAR', data.aadhaarImage);
-                } catch (err) {
-                    console.error("Failed to upload Aadhaar:", err);
-                }
-            }
 
             const success = await submitStep(4, data)
             if (success) {
@@ -268,7 +254,8 @@ function ApplyNowContent() {
                         pinCode: p.address?.postalCode || ""
                     });
                 }
-            }).catch(e => console.error("Failed to load existing profile:", e));
+            }).catch(e => console.error("Failed to load existing profile:", e))
+                .finally(() => setIsLoadingProfile(false));
         } else {
             setIsAuthenticated(false);
         }
@@ -319,9 +306,9 @@ function ApplyNowContent() {
         );
     }
 
-    if (isAuthenticated === null) {
+    if (isAuthenticated === null || isLoadingProfile) {
         return (
-            <div className="min-h-screen flex items-center justify-center">
+            <div role="status" aria-label="Loading" className="min-h-screen flex items-center justify-center">
                 <Loader2 className="w-10 h-10 text-red-600 animate-spin" />
             </div>
         );
@@ -526,6 +513,7 @@ function ApplyNowContent() {
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col pt-34 pb-10 px-4 items-center justify-center font-sans tracking-wide">
+            <SubmittingOverlay stage={submitStage} />
             <div className="mb-6">
                 <Link href={getLinkWithRef("/")}>
                     <Image src="/lin-logo.png" alt="LoanInNeed Logo" width={180} height={60} className="object-contain" />

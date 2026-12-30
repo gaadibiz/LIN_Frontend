@@ -179,6 +179,18 @@ const REQUEST_ID_KEYS = ['requestId', 'request_id', 'id', 'state', 'txnId', 'txn
  * `status: "error"`. Both are read here so the caller can show the actual reason instead
  * of a generic "could not open DigiLocker" that tells the user nothing about what to fix.
  */
+/** The name as the customer types it, tidied to the capitals printed on a PAN card. */
+export const normalisePanName = (name: string): string =>
+  name.trim().replace(/\s+/g, ' ').toUpperCase();
+
+/** Letters, with the spaces and punctuation that appear in names. */
+export const isValidPanName = (name: string): boolean => {
+  const clean = normalisePanName(name);
+  return clean.length >= 2 && /^[A-Z][A-Z .'-]*$/.test(clean);
+};
+
+export const PAN_NAME_ERROR = 'Please enter your name exactly as printed on your PAN card.';
+
 export interface DigilockerSessionResult {
   session: DigilockerSession | null;
   error?: string;
@@ -198,6 +210,9 @@ const readErrorMessage = (res: unknown): string | null => {
 /**
  * Asks the backend to open a DigiLocker session for this Aadhaar number, and PAN when given.
  *
+ * `panName` is the name printed on the PAN card. It goes with the PAN, so it is left out
+ * when the PAN is.
+ *
  * A number marked as already verified is not sent. The session still carries the Aadhaar
  * number, because that is how the attempt is matched to the customer's profile.
  *
@@ -208,6 +223,7 @@ export const fetchDigilockerSession = async (
   rawAadhaar: unknown,
   panNumber?: string,
   verified: { aadhaar?: boolean; pan?: boolean } = {},
+  panName?: string,
 ): Promise<DigilockerSessionResult> => {
   const cleanAadhaar = String(rawAadhaar ?? '').replace(/\D/g, '');
   if (cleanAadhaar.length !== 12) {
@@ -216,6 +232,7 @@ export const fetchDigilockerSession = async (
 
   const aadhaarToVerify = verified.aadhaar ? undefined : cleanAadhaar;
   const panToVerify = verified.pan ? undefined : panNumber;
+  const panNameToVerify = panToVerify ? panName : undefined;
   if (!aadhaarToVerify && !panToVerify) {
     return { session: null, error: 'Your Aadhaar and PAN are already verified.' };
   }
@@ -228,10 +245,16 @@ export const fetchDigilockerSession = async (
       endpoint: `${config.apiUrl}/api/auth/aadhaar/request-digilocker`,
       aadhaarNumber: aadhaarToVerify,
       panNumber: panToVerify,
+      panName: panNameToVerify,
       redirectUrl: buildCallbackUrl(),
     });
 
-    const res = await apiClient.requestDigilocker(aadhaarToVerify, buildCallbackUrl(), panToVerify);
+    const res = await apiClient.requestDigilocker(
+      aadhaarToVerify,
+      buildCallbackUrl(),
+      panToVerify,
+      panNameToVerify,
+    );
     trace('backend answered', res);
 
     // A 200 that says `status: "error"` is a refusal with a reason — surface it as-is.

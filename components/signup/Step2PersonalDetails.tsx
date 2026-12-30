@@ -53,6 +53,8 @@ import {
   describeMissingPan,
   fetchDigilockerSession,
   fetchVerifiedPan,
+  isValidPanName,
+  normalisePanName,
   openConsentPopup,
   readAadhaarProfile,
   readAadhaarStatus,
@@ -67,6 +69,7 @@ import {
   type DigilockerSession,
   type DigilockerStatus,
   PAN_ALREADY_REGISTERED,
+  PAN_NAME_ERROR,
 } from "@/lib/digilocker";
 import {
   readSavedDetails,
@@ -120,6 +123,8 @@ export function Step2PersonalDetails({
   const [isLoading, setIsLoading] = useState(false);
   const [isVerifyingPan, setIsVerifyingPan] = useState(false);
   const [panStatus, setPanStatus] = useState<"idle" | "verified">("idle");
+  // Name as printed on the PAN card. Only sent with the DigiLocker request.
+  const [panName, setPanName] = useState("");
   // Why DigiLocker gave no PAN, as shown under the PAN field; null when there is no issue.
   const [panIssue, setPanIssue] = useState<string | null>(null);
   // Why the saved PAN is not verified. Apart from panIssue, which also starts polling.
@@ -721,6 +726,12 @@ export function Step2PersonalDetails({
       return;
     }
 
+    if (!hasValidPanName) {
+      traceStop("the name on the PAN is not valid — nothing was sent");
+      toast.error(PAN_NAME_ERROR);
+      return;
+    }
+
     // Taken BEFORE the await: window.open is only permitted while the click is still
     // being handled, and awaiting the backend first would spend that gesture and get the
     // popup blocked. It opens empty and is pointed at the URL once we have one.
@@ -752,7 +763,7 @@ export function Step2PersonalDetails({
           digilockerStatus === "verified" &&
           verifiedAadhaarRef.current === digits,
         pan: verifiedPansRef.current.has(pan),
-      });
+      }, normalisePanName(panName));
       if (!session) {
         popup?.close();
         digilockerPopupRef.current = null;
@@ -1070,6 +1081,8 @@ export function Step2PersonalDetails({
 
   // Both numbers go to the backend with the DigiLocker request, so the PAN is typed first.
   const hasValidPan = PAN_PATTERN.test(String(panNumber || "").trim());
+  // Not needed once the PAN is verified, as neither is sent again.
+  const hasValidPanName = panStatus === "verified" || isValidPanName(panName);
   const canEnterPan = panStatus !== "verified" && !isRequestingDigilocker;
   // The separate PAN check is the fallback, offered only once DigiLocker has been tried.
   const canVerifyPan = panStatus !== "verified" && digilockerStatus !== "idle";
@@ -1329,6 +1342,44 @@ export function Step2PersonalDetails({
         </div>
       </div>
 
+      {/* Name on PAN. After a reload with a verified PAN there is nothing to show or ask for. */}
+      {(panStatus !== "verified" || panName) && (
+        <div className={cn("w-full", "mb-6")}>
+          <label
+            htmlFor="pan-name"
+            className={cn(
+              "block",
+              "text-sm",
+              "font-bold",
+              "text-[#1c2b4f]",
+              "mb-2",
+            )}
+          >
+            Name on PAN <span className="text-red-500">*</span>
+          </label>
+          <Input
+            id="pan-name"
+            value={panName}
+            onChange={(e) => setPanName(e.target.value.toUpperCase())}
+            readOnly={!canEnterPan}
+            maxLength={100}
+            autoComplete="off"
+            placeholder="Enter your name as printed on your PAN card"
+            className={cn(
+              "h-11",
+              "border-gray-300",
+              "shadow-sm",
+              !canEnterPan && "bg-gray-50 text-gray-500 cursor-not-allowed",
+            )}
+          />
+          {panName && !hasValidPanName && (
+            <p className={cn("text-red-500", "text-sm", "mt-1")}>
+              {PAN_NAME_ERROR}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* DigiLocker verification, below both numbers because both are sent with the request.
           type="button" is load-bearing: a bare <button> would submit the application. */}
       {(digilockerStatus !== "verified" || panStatus !== "verified") && (
@@ -1339,6 +1390,7 @@ export function Step2PersonalDetails({
             disabled={
               !hasTwelveAadhaarDigits ||
               !hasValidPan ||
+              !hasValidPanName ||
               isRequestingDigilocker ||
               isVerifyingPan
             }

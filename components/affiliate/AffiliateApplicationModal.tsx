@@ -315,7 +315,7 @@ export function AffiliateApplicationModal({ isOpen, onClose }: AffiliateApplicat
                                             <Label className="text-sm font-medium">Upload PAN Card Image</Label>
                                             <div className="grid w-full items-center gap-1.5 font-sans">
                                                 <FileUpload
-                                                    accept="image/*,application/pdf"
+                                                    accept=".jpg,.jpeg,.png,.pdf"
                                                     placeholder="Click to upload PAN photo"
                                                     onFileChange={(file) => {
                                                         if (file) {
