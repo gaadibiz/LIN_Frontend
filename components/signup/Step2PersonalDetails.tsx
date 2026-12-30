@@ -73,6 +73,7 @@ import {
   type SavedDetails,
   type SavedDocument,
 } from "@/lib/saved-profile";
+import { assertKycVerified, KycNotVerifiedError } from "@/lib/kyc-gate";
 import { cn } from "../../lib/utils";
 import { VerificationNote } from "@/components/VerificationNote";
 
@@ -538,6 +539,28 @@ export function Step2PersonalDetails({
     data.aadhaarNumber = aadhaarDigits;
 
     setIsLoading(true);
+
+    // The record decides, not this form. Whatever it does not call verified is reopened
+    // here, so the customer gets the verification buttons back.
+    try {
+      await assertKycVerified();
+    } catch (error) {
+      const unverified =
+        error instanceof KycNotVerifiedError ? error.unverified : [];
+      if (unverified.includes("Aadhaar")) {
+        verifiedAadhaarRef.current = null;
+        setAadhaarStatus("idle");
+        setDigilockerStatus("failed");
+      }
+      if (unverified.includes("PAN")) {
+        verifiedPansRef.current.clear();
+        setPanStatus("idle");
+      }
+      toast.error((error as Error).message);
+      setIsLoading(false);
+      return;
+    }
+
     setFormData(data);
     await onSubmit(data); // Defer the backend API calls to page.tsx's handler
     setIsLoading(false);

@@ -8,6 +8,7 @@ import { SignupFormData } from '@/lib/signup-schemas';
 import { submitLeadToKylas } from '@/lib/kylas';
 import { getClientIp } from '@/lib/getClientIP';
 import { assertCanApply, isApplicationBlockedError } from '@/lib/application-gate';
+import { assertKycVerified, KycNotVerifiedError } from '@/lib/kyc-gate';
 import { hasNoApplications } from '@/lib/saved-profile';
 
 interface UseSignupReturn {
@@ -146,6 +147,7 @@ export function useSignup(): UseSignupReturn {
       // so nothing can report submitted: true while another application is still in
       // process, or inside the 30-day cooldown after a rejection.
       await assertCanApply();
+      await assertKycVerified();
 
       const monthlyIncome = Number(basicDetails.monthlyIncome) || Number(basicDetails.monthlySalaryRange) || 30000;
 
@@ -274,6 +276,7 @@ export function useSignup(): UseSignupReturn {
           // Ahead of the PAN gate because it must not register a user or push a lead for
           // someone who is not allowed to apply yet.
           await assertCanApply();
+          await assertKycVerified();
 
           // === STAGE 0: PAN gate ===
           // A PAN belonging to another account rejects the whole application, so it is
@@ -320,10 +323,11 @@ export function useSignup(): UseSignupReturn {
               verifiedAadhaar2,
             );
           } catch (kycErr) {
-            // A blocked application, or a missing Aadhaar, is a hard stop — unlike the
+            // A blocked application, or an unverified Aadhaar or PAN, is a hard stop — unlike the
             // sync failures this swallows.
             if (isApplicationBlockedError(kycErr)) throw kycErr;
             if (kycErr instanceof AadhaarRequiredError) throw kycErr;
+            if (kycErr instanceof KycNotVerifiedError) throw kycErr;
             console.error("KYC Sync Error (Non-blocking): ", kycErr);
           }
 
@@ -366,6 +370,7 @@ export function useSignup(): UseSignupReturn {
         case 4:
           // Nothing is uploaded for an applicant who is not allowed to apply.
           await assertCanApply();
+          await assertKycVerified();
 
           // Submit documents (salary slips and bank statements) (Used by apply-now flow)
           const documentFormDataSeparate = new FormData();
@@ -435,6 +440,7 @@ export function useSignup(): UseSignupReturn {
         case 7:
           // Application gate before the PAN gate — see case 2.
           await assertCanApply();
+          await assertKycVerified();
 
           // PAN gate first — a PAN owned by another account rejects the application, and
           // nothing may report submitted: true before that check has passed.
@@ -500,6 +506,10 @@ export function useSignup(): UseSignupReturn {
         setTimeout(() => {
           router.push('/login');
         }, 1500);
+      } else if (err instanceof KycNotVerifiedError) {
+        // Before the PAN branch, which would call this a PAN conflict.
+        finalErrorMsg = errorMsg;
+        toast.error(finalErrorMsg);
       } else if (lowerError.includes('aadhaar')) {
         // Checked before the PAN branch: an Aadhaar failure whose backend message happens
         // to contain "pan" must not be reported to the user as a PAN conflict.

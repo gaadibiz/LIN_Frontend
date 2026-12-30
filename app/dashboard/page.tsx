@@ -69,7 +69,6 @@ import { toast } from "sonner";
 import { DigilockerModal } from "@/components/signup/DigilockerModal";
 import { VerificationNote } from "@/components/VerificationNote";
 import {
-  captureAadhaarBaseline,
   checkAadhaarOnProfile,
   describeFailure,
   describeMissingPan,
@@ -84,7 +83,6 @@ import {
   type DigilockerSession,
   type DigilockerStatus,
   type AadhaarProfile,
-  type AadhaarSnapshot,
   PAN_ALREADY_REGISTERED,
 } from "@/lib/digilocker";
 
@@ -719,7 +717,6 @@ function DashboardContent() {
   // starts a fresh two minutes. The panel does its own polling while it is open.
   const [kycWatch, setKycWatch] = React.useState(0);
   const watchKyc = React.useCallback(() => setKycWatch((n) => n + 1), []);
-  const digilockerBaselineRef = React.useRef<AadhaarSnapshot | null>(null);
   const completeRef = React.useRef<(profile: AadhaarProfile) => Promise<void>>(
     async () => {},
   );
@@ -742,16 +739,7 @@ function DashboardContent() {
 
         if (!isAadhaarVerified) {
           const expectedAadhaar = digilockerAadhaarRef.current;
-          const baseline = digilockerBaselineRef.current;
-          // Without the verified flag, only a record written since this attempt began counts.
-          const found = aadhaarStatus.verified
-            ? readAadhaarProfile(res, { expectedAadhaar })
-            : baseline &&
-              readAadhaarProfile(res, {
-                expectedAadhaar,
-                baseline,
-                requireChange: true,
-              });
+          const found = readAadhaarProfile(res, { expectedAadhaar });
           if (found) {
             await completeRef.current(found);
             return;
@@ -802,7 +790,6 @@ function DashboardContent() {
     digilockerPopupRef.current = popup;
     setDigilockerPopup(popup);
     digilockerAadhaarRef.current = digits;
-    digilockerBaselineRef.current = null;
     setPanIssue(null);
     setKycWatch(0);
 
@@ -824,11 +811,6 @@ function DashboardContent() {
 
       steerPopupTo(popup, session.url);
       setDigilockerSession(session);
-      captureAadhaarBaseline().then((snapshot) => {
-        if (digilockerAadhaarRef.current === digits) {
-          digilockerBaselineRef.current = snapshot;
-        }
-      });
 
       if (!popup) {
         toast.error(
