@@ -295,7 +295,10 @@ export function Step0EligibilityCheck({
             Minimum: ₹{MIN_MONTHLY_SALARY.toLocaleString("en-IN")}
           </div>
 
-          {errors.monthlySalaryRange && !isSalaryTooLow && (
+          {/* RHF only refreshes the error of the field being edited, so after a loan
+              amount change this can still hold the message for the OLD amount. The
+              too-low case is covered live below, so only show it for an empty salary. */}
+          {errors.monthlySalaryRange && String(watchedSalary ?? "").trim() === "" && (
             <p className="text-red-500 text-sm mt-1">
               {errors.monthlySalaryRange.message}
             </p>
