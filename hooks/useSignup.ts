@@ -162,7 +162,7 @@ export function useSignup(): UseSignupReturn {
 
       // Last line of defence. Every flow that files an application funnels through here,
       // so nothing can report submitted: true while another application is still in
-      // process, or inside the 30-day cooldown after a rejection.
+      // process, or inside the cooldown after a rejection.
       await assertCanApply();
       await assertKycVerified();
 

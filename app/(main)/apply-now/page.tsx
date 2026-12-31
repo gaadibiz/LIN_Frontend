@@ -64,7 +64,7 @@ function ApplyNowContent() {
     const [isSubmittingDoc, setIsSubmittingDoc] = useState(false)
     const [isProfileComplete, setIsProfileComplete] = useState<boolean>(false)
     // Set from the profile: non-null while an application is in process, or a rejection
-    // is less than 30 days old.
+    // is still inside the waiting period.
     const [applicationBlock, setApplicationBlock] = useState<ApplicationBlock | null>(null)
     const [blockedAadhaar, setBlockedAadhaar] = useState<string>("")
     // Until the profile answers we don't know whether to show the form or the notice.
@@ -213,7 +213,7 @@ function ApplyNowContent() {
                 if (res && res.profile) {
                     const p = res.profile as any;
 
-                    // In process, or rejected less than 30 days ago -> the form is
+                    // In process, or rejected inside the waiting period -> the form is
                     // replaced by a notice explaining which
                     setApplicationBlock(getApplicationBlock(p.loanApplications));
                     setBlockedAadhaar(p.aadhaarVerification?.aadhaarNumber || "");
@@ -575,7 +575,11 @@ function ApplyNowContent() {
                                         <Calendar className="w-6 h-6 text-[#5b4dff]" />
                                     </div>
                                     <div className="text-[13px] font-medium text-gray-600 leading-relaxed">
-                                        You may reapply after <span className="font-bold text-[#312c5b]">{REAPPLY_COOLDOWN_DAYS} days</span><br /> to reassess your eligibility.
+                                        {REAPPLY_COOLDOWN_DAYS > 0 ? (
+                                          <>You may reapply after <span className="font-bold text-[#312c5b]">{REAPPLY_COOLDOWN_DAYS} days</span><br /> to reassess your eligibility.</>
+                                        ) : (
+                                          <>You may reapply <span className="font-bold text-[#312c5b]">anytime</span><br /> to reassess your eligibility.</>
+                                        )}
                                     </div>
                                 </div>
                                 <a href="https://api.whatsapp.com/send/?phone=919217364584&text=Hi%20I%20have%20applied%20for%20a%20loan.%20I%20have%20a%20query.%20Please%20assist&type=phone_number&app_absent=0" target="_blank" rel="noopener noreferrer" className="font-bold text-[#5b4dff] hover:text-[#4236cc] hover:underline text-sm transition-colors mt-2 pb-6">

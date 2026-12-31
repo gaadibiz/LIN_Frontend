@@ -155,7 +155,7 @@ function SignupContent() {
         if (res && res.profile) {
           const p = res.profile as any;
 
-          // In process, or rejected inside the 30-day window -> blocked from new application
+          // In process, or rejected inside the waiting period -> blocked from new application
           const block = getApplicationBlock(p.loanApplications);
           if (block) {
             setBlockedApplication({
@@ -625,7 +625,11 @@ function SignupContent() {
                       <Calendar className="w-6 h-6 text-[#5b4dff]" />
                     </div>
                     <div className="text-[13px] font-medium text-gray-600 leading-relaxed">
-                      You may reapply after <span className="font-bold text-[#312c5b]">{REAPPLY_COOLDOWN_DAYS} days</span><br /> to reassess your eligibility.
+                      {REAPPLY_COOLDOWN_DAYS > 0 ? (
+                        <>You may reapply after <span className="font-bold text-[#312c5b]">{REAPPLY_COOLDOWN_DAYS} days</span><br /> to reassess your eligibility.</>
+                      ) : (
+                        <>You may reapply <span className="font-bold text-[#312c5b]">anytime</span><br /> to reassess your eligibility.</>
+                      )}
                     </div>
                   </div>
 

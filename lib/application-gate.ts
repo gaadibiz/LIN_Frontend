@@ -1,9 +1,10 @@
 // Answers one question for the whole app: may this user file a new loan application?
 //
-// Two rules can say no, and both run for 30 days:
+// Two rules can say no, and both run for REAPPLY_COOLDOWN_DAYS (currently 0, so neither
+// blocks anybody):
 //   1. In process — an application entered one of RESTRICTED_STATUSES (in process / on hold)
-//      less than 30 days ago. Counted from when it entered that status.
-//   2. Cooldown — their last application was rejected less than 30 days ago
+//      inside that window. Counted from when it entered that status.
+//   2. Cooldown — their last application was rejected inside that window
 //      (see lib/reapply-cooldown.ts).
 //
 // Any other status imposes no wait: a disbursed loan, for one, never blocks a fresh
@@ -137,7 +138,7 @@ export function hasCompletedApplication(applications: unknown): boolean {
 // ---------------------------------------------------------------------------
 // The dashboard offers both, side by side, and they are NOT the same rule:
 //
-//   Reapply — file another application. Allowed unless the 30-day restriction is running.
+//   Reapply — file another application. Allowed unless the waiting period is running.
 //   Reloan  — take a fresh loan on the strength of a finished one. On top of the
 //             restriction, nothing may still be in process and at least one loan must be
 //             finished: closed, or verified as fully repaid.
@@ -246,7 +247,7 @@ export function getReapplyEligibilityBlock(
 /**
  * Why the customer may not take a reloan, or null when they may.
  *
- * The 30-day restriction applies here as well. Beyond it, one application still in process
+ * The waiting period applies here as well. Beyond it, one application still in process
  * blocks a reloan, whether they have one application or several. A customer with no completed loan has nothing to
  * reloan against and is pointed at Reapply instead.
  */
@@ -323,11 +324,13 @@ export type ApplicationBlock =
   | InProcessBlock
   | { kind: "cooldown"; cooldown: ReapplyBlock };
 
-// The restricted application whose 30 days run out last, or null if none is still running.
+// The restricted application whose wait runs out last, or null if none is still running.
 function getInProcessBlock(
   applications: unknown,
   now: Date,
 ): InProcessBlock | null {
+  if (REAPPLY_COOLDOWN_DAYS <= 0) return null;
+
   let latest: InProcessBlock | null = null;
 
   for (const application of getSubmittedApplications<GateApplication>(

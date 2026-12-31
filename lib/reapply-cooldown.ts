@@ -12,7 +12,9 @@ import {
   type ApplicationLike,
 } from "./application-status";
 
-export const REAPPLY_COOLDOWN_DAYS = 30;
+// Days to wait before applying again, after a rejection or while an application is in
+// process (see lib/application-gate.ts). 0 means no wait: neither one blocks anybody.
+export const REAPPLY_COOLDOWN_DAYS: number = 0;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -79,6 +81,9 @@ export function getReapplyBlock(
   applications: unknown,
   now: Date = new Date(),
 ): ReapplyBlock | null {
+  // Not left to the date check: a device clock running behind would still see a wait.
+  if (REAPPLY_COOLDOWN_DAYS <= 0) return null;
+
   const rejections = getSubmittedApplications<RejectableApplication>(
     applications,
   )
